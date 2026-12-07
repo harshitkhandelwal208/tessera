@@ -71,22 +71,16 @@ void nnue_quantize(const NNUEModel *src, NNUEQuantizedModel *dst) {
     if (!src || !src->is_loaded || !dst) return;
     memset(dst, 0, sizeof(NNUEQuantizedModel));
 
-    /* Find max absolute weight for L1 */
-    float max_w1 = 1e-6f;
+    /* Exact QAT-aligned fixed-point scaling matching Tier 2: QA=127 (L1), QW=64 (L2/L3), QH=512 (Heads) */
+    dst->scale1 = 127.0f;
     for (int i = 0; i < NNUE_L1_DIM * NNUE_INPUT_DIM; i++) {
-        float a = fabsf(src->w1[i]);
-        if (a > max_w1) max_w1 = a;
-    }
-    dst->scale1 = 127.0f / max_w1;
-
-    for (int i = 0; i < NNUE_L1_DIM * NNUE_INPUT_DIM; i++) {
-        int val = (int)roundf(src->w1[i] * dst->scale1);
+        int val = (int)roundf(src->w1[i] * 127.0f);
         if (val > 127) val = 127;
         if (val < -127) val = -127;
         dst->w1[i] = (int8_t)val;
     }
     for (int i = 0; i < NNUE_L1_DIM; i++) {
-        int val = (int)roundf(src->b1[i] * dst->scale1);
+        int val = (int)roundf(src->b1[i] * 127.0f);
         if (val > 32767) val = 32767;
         if (val < -32767) val = -32767;
         dst->b1[i] = (int16_t)val;
@@ -98,55 +92,43 @@ void nnue_quantize(const NNUEModel *src, NNUEQuantizedModel *dst) {
         }
     }
 
-    /* Find max absolute weight for L2 (64 x 512) */
-    float max_w2 = 1e-6f;
+    /* Layer 2: 512 -> 64 (QW = 64, biases scaled by QA * QW = 127 * 64) */
+    dst->scale2 = 64.0f;
     for (int i = 0; i < NNUE_L2_DIM * NNUE_L1_ACT_DIM; i++) {
-        float a = fabsf(src->w2[i]);
-        if (a > max_w2) max_w2 = a;
-    }
-    dst->scale2 = 127.0f / max_w2;
-
-    for (int i = 0; i < NNUE_L2_DIM * NNUE_L1_ACT_DIM; i++) {
-        int val = (int)roundf(src->w2[i] * dst->scale2);
+        int val = (int)roundf(src->w2[i] * 64.0f);
         if (val > 127) val = 127;
         if (val < -127) val = -127;
         dst->w2[i] = (int8_t)val;
     }
     for (int i = 0; i < NNUE_L2_DIM; i++) {
-        int val = (int)roundf(src->b2[i] * dst->scale2);
-        if (val > 32767) val = 32767;
-        if (val < -32767) val = -32767;
-        dst->b2[i] = (int16_t)val;
+        dst->b2[i] = (int32_t)roundf(src->b2[i] * (127.0f * 64.0f));
     }
 
-    /* Find max absolute weight for L3 (32 x 64) */
-    float max_w3 = 1e-6f;
+    /* Layer 3: 64 -> 32 (QW = 64, biases scaled by QA * QW = 127 * 64) */
+    dst->scale3 = 64.0f;
     for (int i = 0; i < NNUE_L3_DIM * NNUE_L2_DIM; i++) {
-        float a = fabsf(src->w3[i]);
-        if (a > max_w3) max_w3 = a;
-    }
-    dst->scale3 = 127.0f / max_w3;
-
-    for (int i = 0; i < NNUE_L3_DIM * NNUE_L2_DIM; i++) {
-        int val = (int)roundf(src->w3[i] * dst->scale3);
+        int val = (int)roundf(src->w3[i] * 64.0f);
         if (val > 127) val = 127;
         if (val < -127) val = -127;
         dst->w3[i] = (int8_t)val;
     }
     for (int i = 0; i < NNUE_L3_DIM; i++) {
-        int val = (int)roundf(src->b3[i] * dst->scale3);
-        if (val > 32767) val = 32767;
-        if (val < -32767) val = -32767;
-        dst->b3[i] = (int16_t)val;
+        dst->b3[i] = (int32_t)roundf(src->b3[i] * (127.0f * 64.0f));
     }
 
-    /* Score and Win head weights (32 -> 1) */
+    /* Score and Win head weights (32 -> 1, QH = 512, biases scaled by 127 * 512) */
     for (int i = 0; i < NNUE_L3_DIM; i++) {
-        dst->w_spread[i] = (int16_t)roundf(src->w_spread[i] * 512.0f);
-        dst->w_win[i] = (int16_t)roundf(src->w_win[i] * 512.0f);
+        int32_t ws = (int32_t)roundf(src->w_spread[i] * 512.0f);
+        int32_t ww = (int32_t)roundf(src->w_win[i] * 512.0f);
+        if (ws > 32767) ws = 32767;
+        if (ws < -32767) ws = -32767;
+        if (ww > 32767) ww = 32767;
+        if (ww < -32767) ww = -32767;
+        dst->w_spread[i] = (int16_t)ws;
+        dst->w_win[i] = (int16_t)ww;
     }
-    dst->b_spread = (int16_t)roundf(src->b_spread * 512.0f);
-    dst->b_win = (int16_t)roundf(src->b_win * 512.0f);
+    dst->b_spread = (int32_t)roundf(src->b_spread * (127.0f * 512.0f));
+    dst->b_win = (int32_t)roundf(src->b_win * (127.0f * 512.0f));
     dst->is_loaded = true;
 }
 
@@ -1165,22 +1147,23 @@ float nnue_forward_quantized(const NNUEQuantizedModel *model, const float *featu
     alignas(64) uint8_t l1_act[NNUE_L1_ACT_DIM];
 
     for (int o = 0; o < NNUE_L1_DIM; o++) {
-        int32_t sum = (int32_t)model->b1[o];
+        int32_t sum = ((int32_t)model->b1[o]) << 7;
         const int8_t *w_row = &model->w1[o * NNUE_INPUT_DIM];
         for (int i = 0; i < NNUE_INPUT_DIM; i++) {
-            if (features[i] > 0.0f) {
-                sum += (int32_t)w_row[i] * (int32_t)roundf(features[i] * 64.0f);
+            if (fabsf(features[i]) > 1e-6f) {
+                sum += (int32_t)w_row[i] * (int32_t)roundf(features[i] * 128.0f);
             }
         }
-        l1_acc[o] = (int16_t)(sum / 64);
+        l1_acc[o] = (int16_t)(sum >> 7);
         int v = l1_acc[o] > 0 ? (l1_acc[o] > 127 ? 127 : l1_acc[o]) : 0;
         l1_act[o] = (uint8_t)v;
-        l1_act[NNUE_L1_DIM + o] = (uint8_t)((v * v) / 127);
+        int sq = (v * v) >> 7;
+        l1_act[NNUE_L1_DIM + o] = (uint8_t)(sq > 127 ? 127 : sq);
     }
 
     alignas(64) uint8_t l2_act[NNUE_L2_DIM];
     for (int o = 0; o < NNUE_L2_DIM; o++) {
-        int32_t sum = (int32_t)model->b2[o];
+        int32_t sum = model->b2[o];
         const int8_t *w_row = &model->w2[o * NNUE_L1_ACT_DIM];
 
 #if defined(__AVX2__)
@@ -1204,13 +1187,13 @@ float nnue_forward_quantized(const NNUEQuantizedModel *model, const float *featu
             sum += (int32_t)w_row[i] * (int32_t)l1_act[i];
         }
 #endif
-        int v = sum / 128;
+        int v = sum >> 6; /* Divide by QW = 64 */
         l2_act[o] = (uint8_t)(v > 0 ? (v > 127 ? 127 : v) : 0);
     }
 
     alignas(64) uint8_t l3_act[NNUE_L3_DIM];
     for (int o = 0; o < NNUE_L3_DIM; o++) {
-        int32_t sum = (int32_t)model->b3[o];
+        int32_t sum = model->b3[o];
         const int8_t *w_row = &model->w3[o * NNUE_L2_DIM];
 #if defined(__AVX2__)
         __m256i sum_v = _mm256_setzero_si256();
@@ -1233,16 +1216,16 @@ float nnue_forward_quantized(const NNUEQuantizedModel *model, const float *featu
             sum += (int32_t)w_row[i] * (int32_t)l2_act[i];
         }
 #endif
-        int v = sum / 128;
+        int v = sum >> 6; /* Divide by QW = 64 */
         l3_act[o] = (uint8_t)(v > 0 ? (v > 127 ? 127 : v) : 0);
     }
 
-    int32_t out_acc = (int32_t)model->b_spread;
+    int32_t out_acc = model->b_spread;
     for (int i = 0; i < NNUE_L3_DIM; i++) {
         out_acc += (int32_t)model->w_spread[i] * (int32_t)l3_act[i];
     }
 
-    float raw = (float)out_acc / (512.0f * 128.0f);
+    float raw = (float)out_acc / (512.0f * 127.0f);
     return raw * 50.0f;
 }
 
@@ -2197,9 +2180,10 @@ void nnue_quantized_accumulator_apply_sparse(const NNUEQuantizedModel *model,
 #endif
 }
 
-float nnue_forward_quantized_accumulator(const NNUEQuantizedModel *model, const NNUEQuantizedAccumulator *acc) {
-    if (!model || !model->is_loaded) return 0.0f;
-
+static inline void nnue_quantized_eval_from_acc(const NNUEQuantizedModel *model,
+                                                const NNUEQuantizedAccumulator *acc,
+                                                int32_t *out_spread, int32_t *out_win,
+                                                bool compute_win) {
     alignas(64) uint8_t l1_act[NNUE_L1_ACT_DIM];
 
 #if defined(__AVX2__)
@@ -2225,7 +2209,7 @@ float nnue_forward_quantized_accumulator(const NNUEQuantizedModel *model, const 
         if (v < 0) v = 0;
         if (v > 127) v = 127;
         l1_act[i] = (uint8_t)v;
-        int sq = (v * v) / 128;
+        int sq = (v * v) >> 7;
         if (sq > 127) sq = 127;
         l1_act[NNUE_L1_DIM + i] = (uint8_t)sq;
     }
@@ -2233,7 +2217,7 @@ float nnue_forward_quantized_accumulator(const NNUEQuantizedModel *model, const 
 
     alignas(64) uint8_t l2_act[NNUE_L2_DIM];
     for (int o = 0; o < NNUE_L2_DIM; o++) {
-        int32_t sum = (int32_t)model->b2[o];
+        int32_t sum = model->b2[o];
         const int8_t *w_row = &model->w2[o * NNUE_L1_ACT_DIM];
 #if defined(__AVX2__)
         __m256i sum_v = _mm256_setzero_si256();
@@ -2256,13 +2240,13 @@ float nnue_forward_quantized_accumulator(const NNUEQuantizedModel *model, const 
             sum += (int32_t)w_row[i] * (int32_t)l1_act[i];
         }
 #endif
-        int v = sum / 128;
+        int v = sum >> 6; /* Divide by QW = 64 */
         l2_act[o] = (uint8_t)(v > 0 ? (v > 127 ? 127 : v) : 0);
     }
 
     alignas(64) uint8_t l3_act[NNUE_L3_DIM];
     for (int o = 0; o < NNUE_L3_DIM; o++) {
-        int32_t sum = (int32_t)model->b3[o];
+        int32_t sum = model->b3[o];
         const int8_t *w_row = &model->w3[o * NNUE_L2_DIM];
 #if defined(__AVX2__)
         __m256i sum_v = _mm256_setzero_si256();
@@ -2285,16 +2269,27 @@ float nnue_forward_quantized_accumulator(const NNUEQuantizedModel *model, const 
             sum += (int32_t)w_row[i] * (int32_t)l2_act[i];
         }
 #endif
-        int v = sum / 128;
+        int v = sum >> 6; /* Divide by QW = 64 */
         l3_act[o] = (uint8_t)(v > 0 ? (v > 127 ? 127 : v) : 0);
     }
 
-    int32_t out_acc = (int32_t)model->b_spread;
+    int32_t acc_s = model->b_spread;
+    int32_t acc_w = model->b_win;
     for (int i = 0; i < NNUE_L3_DIM; i++) {
-        out_acc += (int32_t)model->w_spread[i] * (int32_t)l3_act[i];
+        acc_s += (int32_t)model->w_spread[i] * (int32_t)l3_act[i];
+        if (compute_win) {
+            acc_w += (int32_t)model->w_win[i] * (int32_t)l3_act[i];
+        }
     }
+    *out_spread = acc_s;
+    if (out_win) *out_win = acc_w;
+}
 
-    float raw = (float)out_acc / (512.0f * 128.0f);
+float nnue_forward_quantized_accumulator(const NNUEQuantizedModel *model, const NNUEQuantizedAccumulator *acc) {
+    if (!model || !model->is_loaded || !acc) return 0.0f;
+    int32_t out_acc = 0;
+    nnue_quantized_eval_from_acc(model, acc, &out_acc, NULL, false);
+    float raw = (float)out_acc / (512.0f * 127.0f);
     return raw * 50.0f;
 }
 
@@ -2302,107 +2297,15 @@ NNUEResult nnue_forward_quantized_accumulator_dual(const NNUEQuantizedModel *mod
     NNUEResult res;
     res.net_spread = 0.0f;
     res.win_probability = 0.5f;
-    if (!model || !model->is_loaded) return res;
+    if (!model || !model->is_loaded || !acc) return res;
 
-    alignas(64) uint8_t l1_act[NNUE_L1_ACT_DIM];
+    int32_t out_spread = 0;
+    int32_t out_win = 0;
+    nnue_quantized_eval_from_acc(model, acc, &out_spread, &out_win, true);
 
-#if defined(__AVX2__)
-    __m256i v_zero = _mm256_setzero_si256();
-    __m256i v_127 = _mm256_set1_epi16(127);
-    alignas(32) int16_t r_buf[16];
-    alignas(32) int16_t s_buf[16];
-    for (int i = 0; i < NNUE_L1_DIM; i += 16) {
-        __m256i x = _mm256_load_si256((const __m256i*)&acc->vals[i]);
-        __m256i relu = _mm256_min_epi16(_mm256_max_epi16(x, v_zero), v_127);
-        __m256i sq = _mm256_srli_epi16(_mm256_mullo_epi16(relu, relu), 7);
-
-        _mm256_store_si256((__m256i*)r_buf, relu);
-        _mm256_store_si256((__m256i*)s_buf, sq);
-        for (int k = 0; k < 16; k++) {
-            l1_act[i + k] = (uint8_t)r_buf[k];
-            l1_act[NNUE_L1_DIM + i + k] = (uint8_t)s_buf[k];
-        }
-    }
-#else
-    for (int i = 0; i < NNUE_L1_DIM; i++) {
-        int v = acc->vals[i];
-        if (v < 0) v = 0;
-        if (v > 127) v = 127;
-        l1_act[i] = (uint8_t)v;
-        int sq = (v * v) / 128;
-        if (sq > 127) sq = 127;
-        l1_act[NNUE_L1_DIM + i] = (uint8_t)sq;
-    }
-#endif
-
-    alignas(64) uint8_t l2_act[NNUE_L2_DIM];
-    for (int o = 0; o < NNUE_L2_DIM; o++) {
-        int32_t sum = (int32_t)model->b2[o];
-        const int8_t *w_row = &model->w2[o * NNUE_L1_ACT_DIM];
-#if defined(__AVX2__)
-        __m256i sum_v = _mm256_setzero_si256();
-        __m256i ones = _mm256_set1_epi16(1);
-        for (int i = 0; i < NNUE_L1_ACT_DIM; i += 32) {
-            __m256i act_v = _mm256_load_si256((const __m256i*)&l1_act[i]);
-            __m256i w_v = _mm256_loadu_si256((const __m256i*)&w_row[i]);
-            __m256i prod = _mm256_maddubs_epi16(act_v, w_v);
-            __m256i prod32 = _mm256_madd_epi16(prod, ones);
-            sum_v = _mm256_add_epi32(sum_v, prod32);
-        }
-        __m128i lo = _mm256_castsi256_si128(sum_v);
-        __m128i hi = _mm256_extracti128_si256(sum_v, 1);
-        __m128i sum128 = _mm_add_epi32(lo, hi);
-        sum128 = _mm_hadd_epi32(sum128, sum128);
-        sum128 = _mm_hadd_epi32(sum128, sum128);
-        sum += _mm_cvtsi128_si32(sum128);
-#else
-        for (int i = 0; i < NNUE_L1_ACT_DIM; i++) {
-            sum += (int32_t)w_row[i] * (int32_t)l1_act[i];
-        }
-#endif
-        int v = sum / 128;
-        l2_act[o] = (uint8_t)(v > 0 ? (v > 127 ? 127 : v) : 0);
-    }
-
-    alignas(64) uint8_t l3_act[NNUE_L3_DIM];
-    for (int o = 0; o < NNUE_L3_DIM; o++) {
-        int32_t sum = (int32_t)model->b3[o];
-        const int8_t *w_row = &model->w3[o * NNUE_L2_DIM];
-#if defined(__AVX2__)
-        __m256i sum_v = _mm256_setzero_si256();
-        __m256i ones = _mm256_set1_epi16(1);
-        for (int i = 0; i < NNUE_L2_DIM; i += 32) {
-            __m256i act_v = _mm256_load_si256((const __m256i*)&l2_act[i]);
-            __m256i w_v = _mm256_loadu_si256((const __m256i*)&w_row[i]);
-            __m256i prod = _mm256_maddubs_epi16(act_v, w_v);
-            __m256i prod32 = _mm256_madd_epi16(prod, ones);
-            sum_v = _mm256_add_epi32(sum_v, prod32);
-        }
-        __m128i lo = _mm256_castsi256_si128(sum_v);
-        __m128i hi = _mm256_extracti128_si256(sum_v, 1);
-        __m128i sum128 = _mm_add_epi32(lo, hi);
-        sum128 = _mm_hadd_epi32(sum128, sum128);
-        sum128 = _mm_hadd_epi32(sum128, sum128);
-        sum += _mm_cvtsi128_si32(sum128);
-#else
-        for (int i = 0; i < NNUE_L2_DIM; i++) {
-            sum += (int32_t)w_row[i] * (int32_t)l2_act[i];
-        }
-#endif
-        int v = sum / 128;
-        l3_act[o] = (uint8_t)(v > 0 ? (v > 127 ? 127 : v) : 0);
-    }
-
-    int32_t out_spread = (int32_t)model->b_spread;
-    int32_t out_win = (int32_t)model->b_win;
-    for (int i = 0; i < NNUE_L3_DIM; i++) {
-        out_spread += (int32_t)model->w_spread[i] * (int32_t)l3_act[i];
-        out_win += (int32_t)model->w_win[i] * (int32_t)l3_act[i];
-    }
-
-    float raw_spread = (float)out_spread / (512.0f * 128.0f);
+    float raw_spread = (float)out_spread / (512.0f * 127.0f);
     res.net_spread = raw_spread * 50.0f;
-    float raw_win = (float)out_win / (512.0f * 128.0f);
+    float raw_win = (float)out_win / (512.0f * 127.0f);
     res.win_probability = 1.0f / (1.0f + expf(-raw_win * 3.0f));
     return res;
 }
@@ -2421,267 +2324,707 @@ float nnue_forward_move_quantized_incremental(const NNUEQuantizedModel *model, c
 /*
  * ==============================================================================
  * TIER 2 MASTER NET ARCHITECTURAL PIPELINE (Stockfish Big Net / L3-Resident)
- * 16,384 inputs -> 512 L1 -> SCReLU(1024) -> 128 L2 -> 64 L3 -> Dual Heads
+ * 16,384 sparse binary inputs -> 1024 L1 -> Dual CReLU+SCReLU (2048)
+ *   -> 8 Game-Phase Output Buckets x [128 L2 -> 64 L3 -> Dual Heads]
+ * Exact QAT-aligned integer scaling: QA=127, QW=64, QH=512 (~18.9 MB INT8)
  * ==============================================================================
  */
 
-int nnue_tier2_extract_sparse_features(const Board *board, const Move *move, int bag_count, int score_diff, SparseFeature *sparse) {
+static inline int tier2_bucket_from_bag(int bag_count) {
+    int pb = (int)eval_classify_phase(bag_count);
+    if (pb < 0) pb = 0;
+    if (pb >= NNUE_TIER2_NUM_BUCKETS) pb = NNUE_TIER2_NUM_BUCKETS - 1;
+    return pb;
+}
+
+static inline int tier2_score_diff_bucket8(int score_diff) {
+    if (score_diff >= 80) return 7;
+    if (score_diff >= 40) return 6;
+    if (score_diff >= 15) return 5;
+    if (score_diff >= 0)  return 4;
+    if (score_diff >= -15) return 3;
+    if (score_diff >= -40) return 2;
+    if (score_diff >= -80) return 1;
+    return 0;
+}
+
+static inline int tier2_comb2(int n) {
+    return (n >= 2) ? (n * (n - 1)) / 2 : 0;
+}
+
+static inline int tier2_comb3(int n) {
+    return (n >= 3) ? (n * (n - 1) * (n - 2)) / 6 : 0;
+}
+
+#define TIER2_PUSH_IDX(arr, cnt, max_cnt, idx_val) do { \
+    int _iv = (idx_val); \
+    if ((cnt) < (max_cnt) && _iv >= 0 && _iv < NNUE_TIER2_INPUT_DIM) { \
+        (arr)[(cnt)++] = (uint16_t)_iv; \
+    } \
+} while (0)
+
+int nnue_tier2_extract_base_sparse_features(const Board *board, const Rack *rack,
+                                            int bag_count, int score_diff,
+                                            uint16_t *out_indices, int max_out) {
     int count = 0;
-    if (!move || move->type != MOVE_PLAY) return 0;
+    if (!board || !out_indices || max_out <= 0) return 0;
 
-    /* 1. Newly placed tiles on board: 225 squares x 27 tile types = 6,075 features [0..6074] */
-    for (int i = 0; i < move->num_placed && count < 250; i++) {
-        int r = move->placed[i].row;
-        int c = move->placed[i].col;
-        int sq = r * BOARD_SIZE + c;
-        char let = move->placed[i].letter;
-        bool is_blank = move->placed[i].is_blank;
-        int t_idx = is_blank ? 26 : (let - 'A');
-        if (t_idx >= 0 && t_idx < 27 && sq >= 0 && sq < TOTAL_SQUARES) {
-            sparse[count].index = (uint16_t)(sq * 27 + t_idx);
-            sparse[count].value = 1.0f;
-            count++;
-        }
-    }
+    int total_occ = 0;
+    int nw_occ = 0, ne_occ = 0, sw_occ = 0, se_occ = 0;
 
-    /* 2. Covered premium hooks: premium square x tile = [6075..7721] */
-    for (int i = 0; i < move->num_placed && count < 250; i++) {
-        int r = move->placed[i].row;
-        int c = move->placed[i].col;
-        MultiplierType m = board->cells[r][c].mult;
-        if (m != MULT_NONE) {
-            int t_idx = move->placed[i].is_blank ? 26 : (move->placed[i].letter - 'A');
-            int m_idx = (int)m - 1; /* 0..3 */
-            sparse[count].index = (uint16_t)(6075 + (m_idx * 27) + t_idx);
-            sparse[count].value = 1.0f;
-            count++;
-        }
-    }
-
-    /* 3. Combinatorial Leave Pairs: 378 unordered pairs [9369..9746] */
-    int leave_len = (int)strlen(move->leave);
-    for (int i = 0; i < leave_len - 1 && count < 250; i++) {
-        for (int j = i + 1; j < leave_len && count < 250; j++) {
-            int t1 = (move->leave[i] == '?') ? 26 : (move->leave[i] - 'A');
-            int t2 = (move->leave[j] == '?') ? 26 : (move->leave[j] - 'A');
-            if (t1 > t2) { int tmp = t1; t1 = t2; t2 = tmp; }
-            int pair_idx = (t1 * (53 - t1)) / 2 + (t2 - t1);
-            if (pair_idx >= 0 && pair_idx < 378) {
-                sparse[count].index = (uint16_t)(9369 + pair_idx);
-                sparse[count].value = 1.0f;
-                count++;
-            }
-        }
-    }
-
-    /* 4. Combinatorial Leave Triplets: 3,654 triplets [9747..13400] */
-    for (int i = 0; i < leave_len - 2 && count < 250; i++) {
-        for (int j = i + 1; j < leave_len - 1 && count < 250; j++) {
-            for (int k = j + 1; k < leave_len && count < 250; k++) {
-                int t1 = (move->leave[i] == '?') ? 26 : (move->leave[i] - 'A');
-                int t2 = (move->leave[j] == '?') ? 26 : (move->leave[j] - 'A');
-                int t3 = (move->leave[k] == '?') ? 26 : (move->leave[k] - 'A');
-                if (t1 > t2) { int tmp = t1; t1 = t2; t2 = tmp; }
-                if (t2 > t3) { int tmp = t2; t2 = t3; t3 = tmp; }
-                if (t1 > t2) { int tmp = t1; t1 = t2; t2 = tmp; }
-                int trip_idx = ((t1 * 1000) + (t2 * 35) + t3) % 3654;
-                sparse[count].index = (uint16_t)(9747 + trip_idx);
-                sparse[count].value = 1.0f;
-                count++;
-            }
-        }
-    }
-
-    /* 5. Vowel/Consonant Balance and Duplicate Letter Penalties [13401..13432] */
-    int vowels = 0, consonants = 0;
-    int letter_counts[26] = {0};
-    for (int i = 0; i < leave_len; i++) {
-        char c = move->leave[i];
-        if (c >= 'A' && c <= 'Z') {
-            letter_counts[c - 'A']++;
-            if (c == 'A' || c == 'E' || c == 'I' || c == 'O' || c == 'U') vowels++;
-            else consonants++;
-        }
-    }
-    int v_diff = vowels - consonants + 7;
-    if (v_diff >= 0 && v_diff <= 14 && count < 250) {
-        sparse[count].index = (uint16_t)(13401 + v_diff);
-        sparse[count].value = 1.0f;
-        count++;
-    }
-    int dup_count = 0;
-    for (int i = 0; i < 26; i++) {
-        if (letter_counts[i] > 1) dup_count += (letter_counts[i] - 1);
-    }
-    if (dup_count > 0 && count < 250) {
-        int d_idx = (dup_count > 7) ? 7 : dup_count;
-        sparse[count].index = (uint16_t)(13416 + d_idx);
-        sparse[count].value = 1.0f;
-        count++;
-    }
-
-    /* 6. Bingo Stem Affinities: SATIRE/RETINA/TISANE stems [13433..13532] */
-    static const char *stems[6] = {"SATIRE", "RETINA", "TISANE", "ARSINE", "SENIOR", "AERIE"};
-    for (int s = 0; s < 6 && count < 250; s++) {
-        int stem_match = 0;
-        int stem_len = (int)strlen(stems[s]);
-        for (int k = 0; k < stem_len; k++) {
-            if (letter_counts[stems[s][k] - 'A'] > 0) stem_match++;
-        }
-        if (stem_match >= 3) {
-            sparse[count].index = (uint16_t)(13433 + (s * 8) + stem_match);
-            sparse[count].value = 1.0f;
-            count++;
-        }
-    }
-
-    /* 7. Game State & Differential: [13560..13575] */
-    int phase = (bag_count >= 80) ? 0 : (bag_count >= 50 ? 1 : (bag_count >= 20 ? 2 : 3));
-    int diff_bucket = (score_diff > 40) ? 0 : (score_diff > 15 ? 1 : (score_diff < -40 ? 3 : 2));
-    sparse[count].index = (uint16_t)(13560 + (phase * 4) + diff_bucket);
-    sparse[count].value = 1.0f;
-    count++;
-
-    return count;
-}
-
-void nnue_tier2_init_random(NNUETier2Model *model) {
-    if (!model) return;
-    memset(model, 0, sizeof(NNUETier2Model));
-
-    float limit1 = sqrtf(6.0f / (float)(NNUE_TIER2_INPUT_DIM + NNUE_TIER2_L1_DIM));
-    for (int i = 0; i < NNUE_TIER2_L1_DIM * NNUE_TIER2_INPUT_DIM; i++) {
-        model->w1[i] = rand_uniform(limit1 * 0.1f);
-    }
-    for (int i = 0; i < NNUE_TIER2_L1_DIM; i++) {
-        model->b1[i] = 0.0f;
-    }
-
-    float limit2 = sqrtf(6.0f / (float)(NNUE_TIER2_L1_ACT_DIM + NNUE_TIER2_L2_DIM));
-    for (int i = 0; i < NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM; i++) {
-        model->w2[i] = rand_uniform(limit2);
-    }
-    for (int i = 0; i < NNUE_TIER2_L2_DIM; i++) {
-        model->b2[i] = 0.0f;
-    }
-
-    float limit3 = sqrtf(6.0f / (float)(NNUE_TIER2_L2_DIM + NNUE_TIER2_L3_DIM));
-    for (int i = 0; i < NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM; i++) {
-        model->w3[i] = rand_uniform(limit3);
-    }
-    for (int i = 0; i < NNUE_TIER2_L3_DIM; i++) {
-        model->b3[i] = 0.0f;
-    }
-
-    for (int i = 0; i < NNUE_TIER2_L3_DIM; i++) {
-        model->w_spread[i] = rand_uniform(0.1f);
-        model->w_win[i] = rand_uniform(0.1f);
-    }
-    model->b_spread = 0.0f;
-    model->b_win = 0.0f;
-    model->is_loaded = true;
-
-    nnue_tier2_quantize(model, &g_nnue_tier2_quantized);
-}
-
-void nnue_tier2_quantize(const NNUETier2Model *src, NNUETier2QuantizedModel *dst) {
-    if (!src || !src->is_loaded || !dst) return;
-    memset(dst, 0, sizeof(NNUETier2QuantizedModel));
-
-    float max_w1 = 1e-6f;
-    for (int i = 0; i < NNUE_TIER2_L1_DIM * NNUE_TIER2_INPUT_DIM; i++) {
-        float a = fabsf(src->w1[i]);
-        if (a > max_w1) max_w1 = a;
-    }
-    dst->scale1 = 127.0f / max_w1;
-
-    for (int f = 0; f < NNUE_TIER2_INPUT_DIM; f++) {
-        for (int o = 0; o < NNUE_TIER2_L1_DIM; o++) {
-            float w = src->w1[o * NNUE_TIER2_INPUT_DIM + f];
-            int val = (int)roundf(w * dst->scale1);
-            if (val > 127) val = 127;
-            if (val < -127) val = -127;
-            dst->w1_by_feature[f][o] = (int8_t)val;
-        }
-    }
-    for (int o = 0; o < NNUE_TIER2_L1_DIM; o++) {
-        int val = (int)roundf(src->b1[o] * dst->scale1);
-        if (val > 32767) val = 32767;
-        if (val < -32767) val = -32767;
-        dst->b1[o] = (int16_t)val;
-    }
-
-    float max_w2 = 1e-6f;
-    for (int i = 0; i < NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM; i++) {
-        float a = fabsf(src->w2[i]);
-        if (a > max_w2) max_w2 = a;
-    }
-    dst->scale2 = 127.0f / max_w2;
-    for (int i = 0; i < NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM; i++) {
-        int val = (int)roundf(src->w2[i] * dst->scale2);
-        if (val > 127) val = 127;
-        if (val < -127) val = -127;
-        dst->w2[i] = (int8_t)val;
-    }
-    for (int o = 0; o < NNUE_TIER2_L2_DIM; o++) {
-        int val = (int)roundf(src->b2[o] * dst->scale2);
-        if (val > 32767) val = 32767;
-        if (val < -32767) val = -32767;
-        dst->b2[o] = (int16_t)val;
-    }
-
-    float max_w3 = 1e-6f;
-    for (int i = 0; i < NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM; i++) {
-        float a = fabsf(src->w3[i]);
-        if (a > max_w3) max_w3 = a;
-    }
-    dst->scale3 = 127.0f / max_w3;
-    for (int i = 0; i < NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM; i++) {
-        int val = (int)roundf(src->w3[i] * dst->scale3);
-        if (val > 127) val = 127;
-        if (val < -127) val = -127;
-        dst->w3[i] = (int8_t)val;
-    }
-    for (int o = 0; o < NNUE_TIER2_L3_DIM; o++) {
-        int val = (int)roundf(src->b3[o] * dst->scale3);
-        if (val > 32767) val = 32767;
-        if (val < -32767) val = -32767;
-        dst->b3[o] = (int16_t)val;
-    }
-
-    for (int o = 0; o < NNUE_TIER2_L3_DIM; o++) {
-        dst->w_spread[o] = (int16_t)roundf(src->w_spread[o] * 512.0f);
-        dst->w_win[o] = (int16_t)roundf(src->w_win[o] * 512.0f);
-    }
-    dst->b_spread = (int16_t)roundf(src->b_spread * 512.0f);
-    dst->b_win = (int16_t)roundf(src->b_win * 512.0f);
-    dst->is_loaded = true;
-}
-
-void nnue_tier2_quantized_accumulator_build_base(const NNUETier2QuantizedModel *model, const Board *board,
-                                                 const Rack *rack, int bag_count, int score_diff,
-                                                 NNUETier2QuantizedAccumulator *base_acc) {
-    (void)rack; (void)bag_count; (void)score_diff;
-    if (!model || !base_acc) return;
-    memcpy(base_acc->vals, model->b1, sizeof(base_acc->vals));
-    if (!model->is_loaded) return;
-
-    /* Extract static board occupancy features */
+    /* 1. Static board tile occupancy [0..6074] */
     for (int r = 0; r < BOARD_SIZE; r++) {
         for (int c = 0; c < BOARD_SIZE; c++) {
             char t = board->cells[r][c].tile;
             if (t != 0) {
                 int sq = r * BOARD_SIZE + c;
                 int t_idx = board->cells[r][c].is_blank ? 26 : (t - 'A');
-                int f_idx = sq * 27 + t_idx;
-                if (f_idx >= 0 && f_idx < NNUE_TIER2_INPUT_DIM) {
-                    const int8_t *w = model->w1_by_feature[f_idx];
-                    for (int o = 0; o < NNUE_TIER2_L1_DIM; o++) {
-                        base_acc->vals[o] += (int16_t)w[o];
+                if (t_idx >= 0 && t_idx < 27) {
+                    TIER2_PUSH_IDX(out_indices, count, max_out, sq * 27 + t_idx);
+                }
+                total_occ++;
+                if (r < 7 && c < 7) nw_occ++;
+                else if (r < 7 && c > 7) ne_occ++;
+                else if (r > 7 && c < 7) sw_occ++;
+                else if (r > 7 && c > 7) se_occ++;
+            }
+        }
+    }
+
+    /* 2. Open hot-anchor squares on premium cells [6591..6815] */
+    int open_tw = 0, open_dw = 0, open_tl = 0, open_dl = 0;
+    for (int r = 0; r < BOARD_SIZE; r++) {
+        for (int c = 0; c < BOARD_SIZE; c++) {
+            if (bb_test(&board->anchors, r, c)) {
+                MultiplierType m = board_get_multiplier(r, c);
+                if (m != MULT_NONE) {
+                    TIER2_PUSH_IDX(out_indices, count, max_out, 6591 + r * BOARD_SIZE + c);
+                    if (m == MULT_TW) open_tw++;
+                    else if (m == MULT_DW) open_dw++;
+                    else if (m == MULT_TL) open_tl++;
+                    else if (m == MULT_DL) open_dl++;
+                }
+            }
+        }
+    }
+
+    /* 3. Board macro density & openness [6816..6933] */
+    int q_nw = nw_occ / 4; if (q_nw > 7) q_nw = 7;
+    int q_ne = ne_occ / 4; if (q_ne > 7) q_ne = 7;
+    int q_sw = sw_occ / 4; if (q_sw > 7) q_sw = 7;
+    int q_se = se_occ / 4; if (q_se > 7) q_se = 7;
+    TIER2_PUSH_IDX(out_indices, count, max_out, 6816 + q_nw);
+    TIER2_PUSH_IDX(out_indices, count, max_out, 6824 + q_ne);
+    TIER2_PUSH_IDX(out_indices, count, max_out, 6832 + q_sw);
+    TIER2_PUSH_IDX(out_indices, count, max_out, 6840 + q_se);
+
+    int occ_b = total_occ / 7; if (occ_b > 15) occ_b = 15;
+    TIER2_PUSH_IDX(out_indices, count, max_out, 6848 + occ_b);
+    TIER2_PUSH_IDX(out_indices, count, max_out, 6864 + (open_tw > 8 ? 8 : open_tw));
+    TIER2_PUSH_IDX(out_indices, count, max_out, 6873 + (open_dw > 16 ? 16 : open_dw));
+    TIER2_PUSH_IDX(out_indices, count, max_out, 6890 + (open_tl > 12 ? 12 : open_tl));
+    TIER2_PUSH_IDX(out_indices, count, max_out, 6903 + (open_dl > 24 ? 24 : open_dl));
+    int openness = (int)eval_classify_openness(board);
+    if (openness >= 0 && openness < 4) {
+        TIER2_PUSH_IDX(out_indices, count, max_out, 6930 + openness);
+    }
+
+    /* 4. Unseen tile counts thermometer [11621..11890] */
+    char unseen[100];
+    Rack empty_rack;
+    rack_init(&empty_rack);
+    int unseen_count = sim_get_unseen_tiles(board, rack ? rack : &empty_rack, unseen);
+    int u_counts[27] = {0};
+    for (int i = 0; i < unseen_count; i++) {
+        char u = unseen[i];
+        if (u == '?') u_counts[26]++;
+        else if (u >= 'A' && u <= 'Z') u_counts[u - 'A']++;
+    }
+    for (int t = 0; t < 27; t++) {
+        int lim = u_counts[t] > 10 ? 10 : u_counts[t];
+        for (int k = 0; k < lim; k++) {
+            TIER2_PUSH_IDX(out_indices, count, max_out, 11621 + t * 10 + k);
+        }
+    }
+
+    /* 5. Bag count & parity [11891..11930] */
+    if (bag_count == 0) TIER2_PUSH_IDX(out_indices, count, max_out, 11891);
+    if (bag_count <= 7) TIER2_PUSH_IDX(out_indices, count, max_out, 11892);
+    if (bag_count <= 14) TIER2_PUSH_IDX(out_indices, count, max_out, 11893);
+    if (unseen_count <= 7) TIER2_PUSH_IDX(out_indices, count, max_out, 11894);
+    if (bag_count % 2 == 1) TIER2_PUSH_IDX(out_indices, count, max_out, 11895);
+    int bag_b = bag_count / 5; if (bag_b < 0) bag_b = 0; if (bag_b > 20) bag_b = 20;
+    TIER2_PUSH_IDX(out_indices, count, max_out, 11896 + bag_b);
+
+    /* 6. Score differential x game phase [12001..12160] */
+    int pb = tier2_bucket_from_bag(bag_count);
+    int sd8 = tier2_score_diff_bucket8(score_diff);
+    TIER2_PUSH_IDX(out_indices, count, max_out, 12001 + pb * 8 + sd8);
+    TIER2_PUSH_IDX(out_indices, count, max_out, 12129 + sd8);
+
+    return count;
+}
+
+int nnue_tier2_extract_sparse_features(const Board *board, const Move *move,
+                                       int bag_count, int score_diff, SparseFeature *sparse) {
+    int count = 0;
+    if (!move || !sparse) return 0;
+
+    if (move->type == MOVE_PASS) {
+        sparse[count].index = 6325;
+        sparse[count].value = 1.0f;
+        return 1;
+    }
+
+    /* 1. Newly placed tiles on board: 225 squares x 27 tile types = 6,075 features [0..6074] */
+    if (move->type == MOVE_PLAY) {
+        bool perimeter_touch = false;
+        int blanks_used = 0;
+        for (int i = 0; i < move->num_placed && count < 220; i++) {
+            int r = move->placed[i].row;
+            int c = move->placed[i].col;
+            int sq = r * BOARD_SIZE + c;
+            char let = move->placed[i].letter;
+            bool is_blank = move->placed[i].is_blank;
+            int t_idx = is_blank ? 26 : (let - 'A');
+            if (is_blank) blanks_used++;
+            if (r == 0 || r == 14 || c == 0 || c == 14) perimeter_touch = true;
+
+            if (t_idx >= 0 && t_idx < 27 && sq >= 0 && sq < TOTAL_SQUARES) {
+                sparse[count].index = (uint16_t)(sq * 27 + t_idx);
+                sparse[count].value = 1.0f;
+                count++;
+
+                /* Newly placed square mask [6366..6590] */
+                sparse[count].index = (uint16_t)(6366 + sq);
+                sparse[count].value = 1.0f;
+                count++;
+            }
+
+            /* 2. Covered premium hooks: premium square x tile = [6075..6182] */
+            MultiplierType m = board_get_multiplier(r, c);
+            if (m != MULT_NONE && t_idx >= 0 && t_idx < 27 && count < 220) {
+                int m_idx = (int)m - 1;
+                sparse[count].index = (uint16_t)(6075 + (m_idx * 27) + t_idx);
+                sparse[count].value = 1.0f;
+                count++;
+            }
+
+            /* 3. Newly exposed adjacent open premiums x placed tile = [6183..6290] */
+            if (board && t_idx >= 0 && t_idx < 27) {
+                const int dr[4] = {-1, 1, 0, 0};
+                const int dc[4] = {0, 0, -1, 1};
+                for (int d = 0; d < 4 && count < 220; d++) {
+                    int nr = r + dr[d];
+                    int nc = c + dc[d];
+                    if (nr >= 0 && nr < BOARD_SIZE && nc >= 0 && nc < BOARD_SIZE &&
+                        board->cells[nr][nc].tile == 0) {
+                        MultiplierType nm = board_get_multiplier(nr, nc);
+                        if (nm != MULT_NONE) {
+                            int nm_idx = (int)nm - 1;
+                            sparse[count].index = (uint16_t)(6183 + (nm_idx * 27) + t_idx);
+                            sparse[count].value = 1.0f;
+                            count++;
+                        }
                     }
                 }
             }
         }
+
+        /* 4. Move score & geometric descriptors [6291..6340] */
+        int sc_therm = move->score / 5;
+        if (sc_therm > 20) sc_therm = 20;
+        for (int k = 0; k < sc_therm && count < 225; k++) {
+            sparse[count].index = (uint16_t)(6291 + k);
+            sparse[count].value = 1.0f;
+            count++;
+        }
+        int np = (move->num_placed >= 0 && move->num_placed <= 7) ? move->num_placed : 7;
+        sparse[count].index = (uint16_t)(6311 + np);
+        sparse[count].value = 1.0f;
+        count++;
+        if (move->num_placed == 7) {
+            sparse[count].index = 6319;
+            sparse[count].value = 1.0f;
+            count++;
+        }
+        int bu = blanks_used > 2 ? 2 : blanks_used;
+        sparse[count].index = (uint16_t)(6320 + bu);
+        sparse[count].value = 1.0f;
+        count++;
+        if (move->dir == DIR_VERTICAL) {
+            sparse[count].index = 6323;
+            sparse[count].value = 1.0f;
+            count++;
+        }
+        if (perimeter_touch) {
+            sparse[count].index = 6326;
+            sparse[count].value = 1.0f;
+            count++;
+        }
+        int eff = (move->num_placed > 0) ? (move->score / move->num_placed) / 3 : 0;
+        if (eff > 13) eff = 13;
+        sparse[count].index = (uint16_t)(6327 + eff);
+        sparse[count].value = 1.0f;
+        count++;
+    } else if (move->type == MOVE_EXCHANGE) {
+        sparse[count].index = 6324;
+        sparse[count].value = 1.0f;
+        count++;
+    }
+
+    /* 5. Leave Multiplicity Thermometer [7200..7388] */
+    int leave_len = (int)strlen(move->leave);
+    int leave_counts[27] = {0};
+    int leave_tiles[7];
+    int lt_n = 0;
+    int vowels = 0, consonants = 0;
+    for (int i = 0; i < leave_len && i < 7; i++) {
+        char c = move->leave[i];
+        int tidx = (c == '?') ? 26 : ((c >= 'A' && c <= 'Z') ? (c - 'A') : -1);
+        if (tidx >= 0) {
+            leave_counts[tidx]++;
+            leave_tiles[lt_n++] = tidx;
+            if (c != '?') {
+                if (is_vowel_char(c)) vowels++;
+                else consonants++;
+            }
+        }
+    }
+    /* Sort leave_tiles ascending for canonical pairs and collision-free triplets */
+    for (int i = 0; i < lt_n - 1; i++) {
+        for (int j = i + 1; j < lt_n; j++) {
+            if (leave_tiles[i] > leave_tiles[j]) {
+                int tmp = leave_tiles[i];
+                leave_tiles[i] = leave_tiles[j];
+                leave_tiles[j] = tmp;
+            }
+        }
+    }
+
+    for (int t = 0; t < 27 && count < 235; t++) {
+        int lim = leave_counts[t] > 7 ? 7 : leave_counts[t];
+        for (int k = 0; k < lim && count < 235; k++) {
+            sparse[count].index = (uint16_t)(7200 + t * 7 + k);
+            sparse[count].value = 1.0f;
+            count++;
+        }
+    }
+
+    /* 6. Combinatorial Leave Pairs: 378 unordered pairs [7389..7766] */
+    for (int i = 0; i < lt_n - 1 && count < 240; i++) {
+        for (int j = i + 1; j < lt_n && count < 240; j++) {
+            int t1 = leave_tiles[i];
+            int t2 = leave_tiles[j];
+            int pair_idx = (t1 * (53 - t1)) / 2 + (t2 - t1);
+            if (pair_idx >= 0 && pair_idx < 378) {
+                sparse[count].index = (uint16_t)(7389 + pair_idx);
+                sparse[count].value = 1.0f;
+                count++;
+            }
+        }
+    }
+
+    /* 7. Exact Collision-Free Combinatorial Leave Triplets: 3,654 triplets [7767..11420] */
+    for (int i = 0; i < lt_n - 2 && count < 245; i++) {
+        for (int j = i + 1; j < lt_n - 1 && count < 245; j++) {
+            for (int k = j + 1; k < lt_n && count < 245; k++) {
+                int t1 = leave_tiles[i];
+                int t2 = leave_tiles[j];
+                int t3 = leave_tiles[k];
+                int trip_idx = tier2_comb3(t3 + 2) + tier2_comb2(t2 + 1) + t1;
+                if (trip_idx >= 0 && trip_idx < 3654) {
+                    sparse[count].index = (uint16_t)(7767 + trip_idx);
+                    sparse[count].value = 1.0f;
+                    count++;
+                }
+            }
+        }
+    }
+
+    /* 8. Leave Balance & Bingo Stems [11421..11540] */
+    if (count < 248) {
+        int v_b = vowels > 7 ? 7 : vowels;
+        int c_b = consonants > 7 ? 7 : consonants;
+        sparse[count].index = (uint16_t)(11421 + v_b);
+        sparse[count].value = 1.0f;
+        count++;
+        sparse[count].index = (uint16_t)(11429 + c_b);
+        sparse[count].value = 1.0f;
+        count++;
+        int v_diff = vowels - consonants + 7;
+        if (v_diff >= 0 && v_diff <= 14) {
+            sparse[count].index = (uint16_t)(11437 + v_diff);
+            sparse[count].value = 1.0f;
+            count++;
+        }
+    }
+    int dup_count = 0;
+    for (int i = 0; i < 26; i++) {
+        if (leave_counts[i] > 1) dup_count += (leave_counts[i] - 1);
+    }
+    if (dup_count > 0 && count < 250) {
+        int d_idx = (dup_count > 7) ? 7 : dup_count;
+        sparse[count].index = (uint16_t)(11452 + d_idx);
+        sparse[count].value = 1.0f;
+        count++;
+    }
+    if (leave_counts['Q' - 'A'] > 0 && leave_counts['U' - 'A'] == 0 && count < 250) {
+        sparse[count].index = 11460;
+        sparse[count].value = 1.0f;
+        count++;
+    }
+    static const char *stems6[6] = {"SATIRE", "RETINA", "TISANE", "ARSINE", "SENIOR", "AEINST"};
+    for (int s = 0; s < 6 && count < 252; s++) {
+        int stem_match = 0;
+        for (int k = 0; stems6[s][k]; k++) {
+            if (leave_counts[stems6[s][k] - 'A'] > 0) stem_match++;
+        }
+        if (stem_match >= 4) {
+            sparse[count].index = (uint16_t)(11461 + (s * 2) + (stem_match >= 5 ? 1 : 0));
+            sparse[count].value = 1.0f;
+            count++;
+        }
+    }
+
+    /* 9. Phase x Move Score & Phase x Leave Tile cross-features [12201..12640] */
+    int pb = tier2_bucket_from_bag(bag_count);
+    int ms_b = move->score / 6;
+    if (ms_b > 15) ms_b = 15;
+    if (count < 254) {
+        sparse[count].index = (uint16_t)(12201 + pb * 16 + ms_b);
+        sparse[count].value = 1.0f;
+        count++;
+    }
+    for (int t = 0; t < 27 && count < 255; t++) {
+        if (leave_counts[t] > 0) {
+            sparse[count].index = (uint16_t)(12329 + pb * 27 + t);
+            sparse[count].value = 1.0f;
+            count++;
+        }
+    }
+    if (board && count < 256) {
+        int openness = (int)eval_classify_openness(board);
+        int np = (move->num_placed >= 0 && move->num_placed <= 7) ? move->num_placed : 7;
+        sparse[count].index = (uint16_t)(12545 + openness * 8 + np);
+        sparse[count].value = 1.0f;
+        count++;
+    }
+    if (count < 256) {
+        int sd8 = tier2_score_diff_bucket8(score_diff);
+        int hi = (move->num_placed == 7) ? 2 : ((move->score >= 40) ? 1 : 0);
+        sparse[count].index = (uint16_t)(12577 + sd8 * 3 + hi);
+        sparse[count].value = 1.0f;
+        count++;
+    }
+
+    return count;
+}
+
+int nnue_tier2_extract_all_sparse_indices(const Board *board, const Move *move, const Rack *rack,
+                                          int bag_count, int score_diff,
+                                          uint16_t *out_indices, int max_out) {
+    if (!board || !out_indices || max_out <= 0) return 0;
+    int n_base = nnue_tier2_extract_base_sparse_features(board, rack, bag_count, score_diff,
+                                                         out_indices, max_out);
+    if (!move || n_base >= max_out) return n_base;
+
+    SparseFeature move_sparse[256];
+    int n_move = nnue_tier2_extract_sparse_features(board, move, bag_count, score_diff, move_sparse);
+    int total = n_base;
+    for (int i = 0; i < n_move && total < max_out; i++) {
+        if (move_sparse[i].index < NNUE_TIER2_INPUT_DIM) {
+            out_indices[total++] = move_sparse[i].index;
+        }
+    }
+    return total;
+}
+
+void nnue_tier2_init_random(NNUETier2Model *model) {
+    if (!model) return;
+    memset(model, 0, sizeof(NNUETier2Model));
+
+    /* Initialize in QAT-compatible ranges so INT8 quantization stays well-scaled */
+    for (int i = 0; i < NNUE_TIER2_L1_DIM * NNUE_TIER2_INPUT_DIM; i++) {
+        model->w1[i] = rand_uniform(0.06f);
+    }
+    for (int i = 0; i < NNUE_TIER2_L1_DIM; i++) {
+        model->b1[i] = 0.05f;
+    }
+
+    float limit2 = sqrtf(6.0f / (float)(NNUE_TIER2_L1_ACT_DIM + NNUE_TIER2_L2_DIM));
+    float limit3 = sqrtf(6.0f / (float)(NNUE_TIER2_L2_DIM + NNUE_TIER2_L3_DIM));
+    for (int b = 0; b < NNUE_TIER2_NUM_BUCKETS; b++) {
+        for (int i = 0; i < NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM; i++) {
+            model->w2[b][i] = rand_uniform(limit2);
+        }
+        for (int i = 0; i < NNUE_TIER2_L2_DIM; i++) {
+            model->b2[b][i] = 0.05f;
+        }
+        for (int i = 0; i < NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM; i++) {
+            model->w3[b][i] = rand_uniform(limit3);
+        }
+        for (int i = 0; i < NNUE_TIER2_L3_DIM; i++) {
+            model->b3[b][i] = 0.05f;
+        }
+        for (int i = 0; i < NNUE_TIER2_L3_DIM; i++) {
+            model->w_spread[b][i] = rand_uniform(0.1f);
+            model->w_win[b][i] = rand_uniform(0.1f);
+        }
+        model->b_spread[b] = 0.0f;
+        model->b_win[b] = 0.0f;
+    }
+    model->is_loaded = true;
+
+    nnue_tier2_quantize(model, &g_nnue_tier2_quantized);
+}
+
+static inline int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+void nnue_tier2_quantize(const NNUETier2Model *src, NNUETier2QuantizedModel *dst) {
+    if (!src || !src->is_loaded || !dst) return;
+    memset(dst, 0, sizeof(NNUETier2QuantizedModel));
+
+    /* Fixed QAT-exact scaling: QA = 127 (L1), QW = 64 (L2/L3), QH = 512 (Heads) */
+    dst->scale1 = 127.0f;
+    dst->scale2 = 64.0f;
+    dst->scale3 = 64.0f;
+
+    for (int f = 0; f < NNUE_TIER2_INPUT_DIM; f++) {
+        for (int o = 0; o < NNUE_TIER2_L1_DIM; o++) {
+            float w = src->w1[o * NNUE_TIER2_INPUT_DIM + f];
+            int32_t val = (int32_t)roundf(w * 127.0f);
+            dst->w1_by_feature[f][o] = (int8_t)clamp_i32(val, -127, 127);
+        }
+    }
+    for (int o = 0; o < NNUE_TIER2_L1_DIM; o++) {
+        int32_t val = (int32_t)roundf(src->b1[o] * 127.0f);
+        dst->b1[o] = (int16_t)clamp_i32(val, -32767, 32767);
+    }
+
+    for (int b = 0; b < NNUE_TIER2_NUM_BUCKETS; b++) {
+        for (int i = 0; i < NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM; i++) {
+            int32_t val = (int32_t)roundf(src->w2[b][i] * 64.0f);
+            dst->w2[b][i] = (int8_t)clamp_i32(val, -127, 127);
+        }
+        for (int o = 0; o < NNUE_TIER2_L2_DIM; o++) {
+            dst->b2[b][o] = (int32_t)roundf(src->b2[b][o] * (127.0f * 64.0f));
+        }
+
+        for (int i = 0; i < NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM; i++) {
+            int32_t val = (int32_t)roundf(src->w3[b][i] * 64.0f);
+            dst->w3[b][i] = (int8_t)clamp_i32(val, -127, 127);
+        }
+        for (int o = 0; o < NNUE_TIER2_L3_DIM; o++) {
+            dst->b3[b][o] = (int32_t)roundf(src->b3[b][o] * (127.0f * 64.0f));
+        }
+
+        for (int o = 0; o < NNUE_TIER2_L3_DIM; o++) {
+            dst->w_spread[b][o] = (int16_t)clamp_i32((int32_t)roundf(src->w_spread[b][o] * 512.0f), -32767, 32767);
+            dst->w_win[b][o] = (int16_t)clamp_i32((int32_t)roundf(src->w_win[b][o] * 512.0f), -32767, 32767);
+        }
+        dst->b_spread[b] = (int32_t)roundf(src->b_spread[b] * (127.0f * 512.0f));
+        dst->b_win[b] = (int32_t)roundf(src->b_win[b] * (127.0f * 512.0f));
+    }
+    dst->is_loaded = true;
+}
+
+bool nnue_tier2_save(const NNUETier2Model *model, const char *filepath) {
+    if (!model || !filepath) return false;
+    FILE *f = fopen(filepath, "wb");
+    if (!f) return false;
+
+    uint32_t header[7] = {
+        NNUE_TIER2_MAGIC,
+        NNUE_TIER2_VERSION,
+        NNUE_TIER2_INPUT_DIM,
+        NNUE_TIER2_L1_DIM,
+        NNUE_TIER2_NUM_BUCKETS,
+        NNUE_TIER2_L2_DIM,
+        NNUE_TIER2_L3_DIM
+    };
+    if (fwrite(header, sizeof(uint32_t), 7, f) != 7) {
+        fclose(f);
+        return false;
+    }
+
+    fwrite(model->w1, sizeof(float), NNUE_TIER2_L1_DIM * NNUE_TIER2_INPUT_DIM, f);
+    fwrite(model->b1, sizeof(float), NNUE_TIER2_L1_DIM, f);
+    fwrite(model->w2, sizeof(float), NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM, f);
+    fwrite(model->b2, sizeof(float), NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L2_DIM, f);
+    fwrite(model->w3, sizeof(float), NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM, f);
+    fwrite(model->b3, sizeof(float), NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM, f);
+    fwrite(model->w_spread, sizeof(float), NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM, f);
+    fwrite(model->b_spread, sizeof(float), NNUE_TIER2_NUM_BUCKETS, f);
+    fwrite(model->w_win, sizeof(float), NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM, f);
+    fwrite(model->b_win, sizeof(float), NNUE_TIER2_NUM_BUCKETS, f);
+
+    fclose(f);
+    return true;
+}
+
+bool nnue_tier2_save_quantized(const NNUETier2QuantizedModel *model, const char *filepath) {
+    if (!model || !filepath) return false;
+    FILE *f = fopen(filepath, "wb");
+    if (!f) return false;
+
+    uint32_t header[7] = {
+        NNUE_TIER2_Q_MAGIC,
+        NNUE_TIER2_VERSION,
+        NNUE_TIER2_INPUT_DIM,
+        NNUE_TIER2_L1_DIM,
+        NNUE_TIER2_NUM_BUCKETS,
+        NNUE_TIER2_L2_DIM,
+        NNUE_TIER2_L3_DIM
+    };
+    if (fwrite(header, sizeof(uint32_t), 7, f) != 7) {
+        fclose(f);
+        return false;
+    }
+
+    fwrite(model->w1_by_feature, sizeof(int8_t), (size_t)NNUE_TIER2_INPUT_DIM * NNUE_TIER2_L1_DIM, f);
+    fwrite(model->b1, sizeof(int16_t), NNUE_TIER2_L1_DIM, f);
+    fwrite(model->w2, sizeof(int8_t), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM, f);
+    fwrite(model->b2, sizeof(int32_t), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L2_DIM, f);
+    fwrite(model->w3, sizeof(int8_t), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM, f);
+    fwrite(model->b3, sizeof(int32_t), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM, f);
+    fwrite(model->w_spread, sizeof(int16_t), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM, f);
+    fwrite(model->b_spread, sizeof(int32_t), NNUE_TIER2_NUM_BUCKETS, f);
+    fwrite(model->w_win, sizeof(int16_t), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM, f);
+    fwrite(model->b_win, sizeof(int32_t), NNUE_TIER2_NUM_BUCKETS, f);
+
+    fclose(f);
+    return true;
+}
+
+bool nnue_tier2_load_quantized(NNUETier2QuantizedModel *model, const char *filepath) {
+    if (!model || !filepath) return false;
+    FILE *f = fopen(filepath, "rb");
+    if (!f) return false;
+
+    uint32_t header[7];
+    if (fread(header, sizeof(uint32_t), 7, f) != 7) {
+        fclose(f);
+        return false;
+    }
+
+    if (header[1] != NNUE_TIER2_VERSION ||
+        header[2] != NNUE_TIER2_INPUT_DIM ||
+        header[3] != NNUE_TIER2_L1_DIM ||
+        header[4] != NNUE_TIER2_NUM_BUCKETS ||
+        header[5] != NNUE_TIER2_L2_DIM ||
+        header[6] != NNUE_TIER2_L3_DIM) {
+        fclose(f);
+        return false;
+    }
+
+    if (header[0] == NNUE_TIER2_Q_MAGIC) {
+        size_t ok = 1;
+        ok &= (fread(model->w1_by_feature, sizeof(int8_t), (size_t)NNUE_TIER2_INPUT_DIM * NNUE_TIER2_L1_DIM, f) == (size_t)NNUE_TIER2_INPUT_DIM * NNUE_TIER2_L1_DIM);
+        ok &= (fread(model->b1, sizeof(int16_t), NNUE_TIER2_L1_DIM, f) == NNUE_TIER2_L1_DIM);
+        ok &= (fread(model->w2, sizeof(int8_t), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM, f) == (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM);
+        ok &= (fread(model->b2, sizeof(int32_t), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L2_DIM, f) == (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L2_DIM);
+        ok &= (fread(model->w3, sizeof(int8_t), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM, f) == (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM);
+        ok &= (fread(model->b3, sizeof(int32_t), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM, f) == (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM);
+        ok &= (fread(model->w_spread, sizeof(int16_t), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM, f) == (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM);
+        ok &= (fread(model->b_spread, sizeof(int32_t), NNUE_TIER2_NUM_BUCKETS, f) == NNUE_TIER2_NUM_BUCKETS);
+        ok &= (fread(model->w_win, sizeof(int16_t), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM, f) == (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM);
+        ok &= (fread(model->b_win, sizeof(int32_t), NNUE_TIER2_NUM_BUCKETS, f) == NNUE_TIER2_NUM_BUCKETS);
+        fclose(f);
+        if (!ok) return false;
+        model->scale1 = 127.0f;
+        model->scale2 = 64.0f;
+        model->scale3 = 64.0f;
+        model->is_loaded = true;
+        return true;
+    }
+
+    fclose(f);
+    if (header[0] == NNUE_TIER2_MAGIC) {
+        if (nnue_tier2_load(&g_nnue_tier2, filepath)) {
+            if (model != &g_nnue_tier2_quantized) {
+                *model = g_nnue_tier2_quantized;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool nnue_tier2_load(NNUETier2Model *model, const char *filepath) {
+    if (!model || !filepath) return false;
+    FILE *f = fopen(filepath, "rb");
+    if (!f) return false;
+
+    uint32_t header[7];
+    if (fread(header, sizeof(uint32_t), 7, f) != 7) {
+        fclose(f);
+        return false;
+    }
+
+    if (header[0] != NNUE_TIER2_MAGIC || header[1] != NNUE_TIER2_VERSION ||
+        header[2] != NNUE_TIER2_INPUT_DIM || header[3] != NNUE_TIER2_L1_DIM ||
+        header[4] != NNUE_TIER2_NUM_BUCKETS || header[5] != NNUE_TIER2_L2_DIM ||
+        header[6] != NNUE_TIER2_L3_DIM) {
+        fclose(f);
+        return false;
+    }
+
+    size_t ok = 1;
+    ok &= (fread(model->w1, sizeof(float), (size_t)NNUE_TIER2_L1_DIM * NNUE_TIER2_INPUT_DIM, f) == (size_t)NNUE_TIER2_L1_DIM * NNUE_TIER2_INPUT_DIM);
+    ok &= (fread(model->b1, sizeof(float), NNUE_TIER2_L1_DIM, f) == NNUE_TIER2_L1_DIM);
+    ok &= (fread(model->w2, sizeof(float), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM, f) == (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM);
+    ok &= (fread(model->b2, sizeof(float), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L2_DIM, f) == (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L2_DIM);
+    ok &= (fread(model->w3, sizeof(float), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM, f) == (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM);
+    ok &= (fread(model->b3, sizeof(float), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM, f) == (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM);
+    ok &= (fread(model->w_spread, sizeof(float), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM, f) == (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM);
+    ok &= (fread(model->b_spread, sizeof(float), NNUE_TIER2_NUM_BUCKETS, f) == NNUE_TIER2_NUM_BUCKETS);
+    ok &= (fread(model->w_win, sizeof(float), (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM, f) == (size_t)NNUE_TIER2_NUM_BUCKETS * NNUE_TIER2_L3_DIM);
+    ok &= (fread(model->b_win, sizeof(float), NNUE_TIER2_NUM_BUCKETS, f) == NNUE_TIER2_NUM_BUCKETS);
+    fclose(f);
+
+    if (!ok) return false;
+    model->is_loaded = true;
+    nnue_tier2_quantize(model, &g_nnue_tier2_quantized);
+    return true;
+}
+
+void nnue_tier2_quantized_accumulator_build_base(const NNUETier2QuantizedModel *model, const Board *board,
+                                                 const Rack *rack, int bag_count, int score_diff,
+                                                 NNUETier2QuantizedAccumulator *base_acc) {
+    if (!model || !base_acc) return;
+    memcpy(base_acc->vals, model->b1, sizeof(base_acc->vals));
+    if (!model->is_loaded || !board) return;
+
+    uint16_t base_indices[256];
+    int n_base = nnue_tier2_extract_base_sparse_features(board, rack, bag_count, score_diff, base_indices, 256);
+
+    for (int f = 0; f < n_base; f++) {
+        uint16_t f_idx = base_indices[f];
+        const int8_t *w = model->w1_by_feature[f_idx];
+#if defined(__AVX512BW__)
+        for (int o = 0; o < NNUE_TIER2_L1_DIM; o += 32) {
+            __m256i w8 = _mm256_loadu_si256((const __m256i*)&w[o]);
+            __m512i w16 = _mm512_cvtepi8_epi16(w8);
+            __m512i acc_v = _mm512_loadu_si512((const __m512i*)&base_acc->vals[o]);
+            acc_v = _mm512_add_epi16(acc_v, w16);
+            _mm512_storeu_si512((__m512i*)&base_acc->vals[o], acc_v);
+        }
+#elif defined(__AVX2__)
+        for (int o = 0; o < NNUE_TIER2_L1_DIM; o += 16) {
+            __m128i w8 = _mm_loadu_si128((const __m128i*)&w[o]);
+            __m256i w16 = _mm256_cvtepi8_epi16(w8);
+            __m256i acc_v = _mm256_loadu_si256((const __m256i*)&base_acc->vals[o]);
+            acc_v = _mm256_add_epi16(acc_v, w16);
+            _mm256_storeu_si256((__m256i*)&base_acc->vals[o], acc_v);
+        }
+#else
+        for (int o = 0; o < NNUE_TIER2_L1_DIM; o++) {
+            base_acc->vals[o] += (int16_t)w[o];
+        }
+#endif
     }
 }
 
@@ -2692,7 +3035,32 @@ void nnue_tier2_quantized_accumulator_apply_sparse(const NNUETier2QuantizedModel
     if (!model || !base || !out_acc) return;
     memcpy(out_acc->vals, base->vals, sizeof(base->vals));
 
-#if defined(__AVX2__)
+#if defined(__AVX512BW__)
+    for (int f = 0; f < num_features; f++) {
+        uint16_t idx = features[f].index;
+        if (idx >= NNUE_TIER2_INPUT_DIM) continue;
+        float val = features[f].value;
+        const int8_t *w = model->w1_by_feature[idx];
+
+        if (val > 0.0f) {
+            for (int i = 0; i < NNUE_TIER2_L1_DIM; i += 32) {
+                __m256i w8 = _mm256_loadu_si256((const __m256i*)&w[i]);
+                __m512i w16 = _mm512_cvtepi8_epi16(w8);
+                __m512i acc_v = _mm512_loadu_si512((const __m512i*)&out_acc->vals[i]);
+                acc_v = _mm512_add_epi16(acc_v, w16);
+                _mm512_storeu_si512((__m512i*)&out_acc->vals[i], acc_v);
+            }
+        } else if (val < 0.0f) {
+            for (int i = 0; i < NNUE_TIER2_L1_DIM; i += 32) {
+                __m256i w8 = _mm256_loadu_si256((const __m256i*)&w[i]);
+                __m512i w16 = _mm512_cvtepi8_epi16(w8);
+                __m512i acc_v = _mm512_loadu_si512((const __m512i*)&out_acc->vals[i]);
+                acc_v = _mm512_sub_epi16(acc_v, w16);
+                _mm512_storeu_si512((__m512i*)&out_acc->vals[i], acc_v);
+            }
+        }
+    }
+#elif defined(__AVX2__)
     for (int f = 0; f < num_features; f++) {
         uint16_t idx = features[f].index;
         if (idx >= NNUE_TIER2_INPUT_DIM) continue;
@@ -2703,17 +3071,17 @@ void nnue_tier2_quantized_accumulator_apply_sparse(const NNUETier2QuantizedModel
             for (int i = 0; i < NNUE_TIER2_L1_DIM; i += 16) {
                 __m128i w8 = _mm_loadu_si128((const __m128i*)&w[i]);
                 __m256i w16 = _mm256_cvtepi8_epi16(w8);
-                __m256i acc_v = _mm256_load_si256((const __m256i*)&out_acc->vals[i]);
+                __m256i acc_v = _mm256_loadu_si256((const __m256i*)&out_acc->vals[i]);
                 acc_v = _mm256_add_epi16(acc_v, w16);
-                _mm256_store_si256((__m256i*)&out_acc->vals[i], acc_v);
+                _mm256_storeu_si256((__m256i*)&out_acc->vals[i], acc_v);
             }
         } else if (val < 0.0f) {
             for (int i = 0; i < NNUE_TIER2_L1_DIM; i += 16) {
                 __m128i w8 = _mm_loadu_si128((const __m128i*)&w[i]);
                 __m256i w16 = _mm256_cvtepi8_epi16(w8);
-                __m256i acc_v = _mm256_load_si256((const __m256i*)&out_acc->vals[i]);
+                __m256i acc_v = _mm256_loadu_si256((const __m256i*)&out_acc->vals[i]);
                 acc_v = _mm256_sub_epi16(acc_v, w16);
-                _mm256_store_si256((__m256i*)&out_acc->vals[i], acc_v);
+                _mm256_storeu_si256((__m256i*)&out_acc->vals[i], acc_v);
             }
         }
     }
@@ -2732,9 +3100,15 @@ void nnue_tier2_quantized_accumulator_apply_sparse(const NNUETier2QuantizedModel
 #endif
 }
 
-float nnue_tier2_forward_quantized_accumulator(const NNUETier2QuantizedModel *model,
-                                               const NNUETier2QuantizedAccumulator *acc) {
-    if (!model || !model->is_loaded) return 0.0f;
+NNUEResult nnue_tier2_forward_quantized_accumulator_dual_bucketed(const NNUETier2QuantizedModel *model,
+                                                                  const NNUETier2QuantizedAccumulator *acc,
+                                                                  int bag_count) {
+    NNUEResult res;
+    res.net_spread = 0.0f;
+    res.win_probability = 0.5f;
+    if (!model || !model->is_loaded || !acc) return res;
+
+    int b = tier2_bucket_from_bag(bag_count);
 
     alignas(64) uint8_t l1_act[NNUE_TIER2_L1_ACT_DIM];
 
@@ -2744,7 +3118,7 @@ float nnue_tier2_forward_quantized_accumulator(const NNUETier2QuantizedModel *mo
     alignas(32) int16_t r_buf[16];
     alignas(32) int16_t s_buf[16];
     for (int i = 0; i < NNUE_TIER2_L1_DIM; i += 16) {
-        __m256i x = _mm256_load_si256((const __m256i*)&acc->vals[i]);
+        __m256i x = _mm256_loadu_si256((const __m256i*)&acc->vals[i]);
         __m256i relu = _mm256_min_epi16(_mm256_max_epi16(x, v_zero), v_127);
         __m256i sq = _mm256_srli_epi16(_mm256_mullo_epi16(relu, relu), 7);
 
@@ -2761,7 +3135,7 @@ float nnue_tier2_forward_quantized_accumulator(const NNUETier2QuantizedModel *mo
         if (v < 0) v = 0;
         if (v > 127) v = 127;
         l1_act[i] = (uint8_t)v;
-        int sq = (v * v) / 128;
+        int sq = (v * v) >> 7;
         if (sq > 127) sq = 127;
         l1_act[NNUE_TIER2_L1_DIM + i] = (uint8_t)sq;
     }
@@ -2769,8 +3143,8 @@ float nnue_tier2_forward_quantized_accumulator(const NNUETier2QuantizedModel *mo
 
     alignas(64) uint8_t l2_act[NNUE_TIER2_L2_DIM];
     for (int o = 0; o < NNUE_TIER2_L2_DIM; o++) {
-        int32_t sum = (int32_t)model->b2[o];
-        const int8_t *w_row = &model->w2[o * NNUE_TIER2_L1_ACT_DIM];
+        int32_t sum = model->b2[b][o];
+        const int8_t *w_row = &model->w2[b][o * NNUE_TIER2_L1_ACT_DIM];
 #if defined(__AVX2__)
         __m256i sum_v = _mm256_setzero_si256();
         __m256i ones = _mm256_set1_epi16(1);
@@ -2792,14 +3166,14 @@ float nnue_tier2_forward_quantized_accumulator(const NNUETier2QuantizedModel *mo
             sum += (int32_t)w_row[i] * (int32_t)l1_act[i];
         }
 #endif
-        int v = sum / 128;
+        int v = sum >> 6; /* Divide by QW = 64 */
         l2_act[o] = (uint8_t)(v > 0 ? (v > 127 ? 127 : v) : 0);
     }
 
     alignas(64) uint8_t l3_act[NNUE_TIER2_L3_DIM];
     for (int o = 0; o < NNUE_TIER2_L3_DIM; o++) {
-        int32_t sum = (int32_t)model->b3[o];
-        const int8_t *w_row = &model->w3[o * NNUE_TIER2_L2_DIM];
+        int32_t sum = model->b3[b][o];
+        const int8_t *w_row = &model->w3[b][o * NNUE_TIER2_L2_DIM];
 #if defined(__AVX2__)
         __m256i sum_v = _mm256_setzero_si256();
         __m256i ones = _mm256_set1_epi16(1);
@@ -2821,127 +3195,39 @@ float nnue_tier2_forward_quantized_accumulator(const NNUETier2QuantizedModel *mo
             sum += (int32_t)w_row[i] * (int32_t)l2_act[i];
         }
 #endif
-        int v = sum / 128;
+        int v = sum >> 6; /* Divide by QW = 64 */
         l3_act[o] = (uint8_t)(v > 0 ? (v > 127 ? 127 : v) : 0);
     }
 
-    int32_t out_acc = (int32_t)model->b_spread;
+    int32_t out_spread = model->b_spread[b];
+    int32_t out_win = model->b_win[b];
     for (int i = 0; i < NNUE_TIER2_L3_DIM; i++) {
-        out_acc += (int32_t)model->w_spread[i] * (int32_t)l3_act[i];
+        out_spread += (int32_t)model->w_spread[b][i] * (int32_t)l3_act[i];
+        out_win += (int32_t)model->w_win[b][i] * (int32_t)l3_act[i];
     }
 
-    float raw = (float)out_acc / (512.0f * 128.0f);
-    return raw * 50.0f;
+    float raw_spread = (float)out_spread / (512.0f * 127.0f);
+    res.net_spread = raw_spread * 50.0f;
+    float raw_win = (float)out_win / (512.0f * 127.0f);
+    res.win_probability = 1.0f / (1.0f + expf(-raw_win * 3.0f));
+    return res;
+}
+
+float nnue_tier2_forward_quantized_accumulator_bucketed(const NNUETier2QuantizedModel *model,
+                                                        const NNUETier2QuantizedAccumulator *acc,
+                                                        int bag_count) {
+    NNUEResult res = nnue_tier2_forward_quantized_accumulator_dual_bucketed(model, acc, bag_count);
+    return res.net_spread;
+}
+
+float nnue_tier2_forward_quantized_accumulator(const NNUETier2QuantizedModel *model,
+                                               const NNUETier2QuantizedAccumulator *acc) {
+    return nnue_tier2_forward_quantized_accumulator_bucketed(model, acc, 50);
 }
 
 NNUEResult nnue_tier2_forward_quantized_accumulator_dual(const NNUETier2QuantizedModel *model,
                                                          const NNUETier2QuantizedAccumulator *acc) {
-    NNUEResult res;
-    res.net_spread = 0.0f;
-    res.win_probability = 0.5f;
-    if (!model || !model->is_loaded) return res;
-
-    alignas(64) uint8_t l1_act[NNUE_TIER2_L1_ACT_DIM];
-
-#if defined(__AVX2__)
-    __m256i v_zero = _mm256_setzero_si256();
-    __m256i v_127 = _mm256_set1_epi16(127);
-    alignas(32) int16_t r_buf[16];
-    alignas(32) int16_t s_buf[16];
-    for (int i = 0; i < NNUE_TIER2_L1_DIM; i += 16) {
-        __m256i x = _mm256_load_si256((const __m256i*)&acc->vals[i]);
-        __m256i relu = _mm256_min_epi16(_mm256_max_epi16(x, v_zero), v_127);
-        __m256i sq = _mm256_srli_epi16(_mm256_mullo_epi16(relu, relu), 7);
-
-        _mm256_store_si256((__m256i*)r_buf, relu);
-        _mm256_store_si256((__m256i*)s_buf, sq);
-        for (int k = 0; k < 16; k++) {
-            l1_act[i + k] = (uint8_t)r_buf[k];
-            l1_act[NNUE_TIER2_L1_DIM + i + k] = (uint8_t)s_buf[k];
-        }
-    }
-#else
-    for (int i = 0; i < NNUE_TIER2_L1_DIM; i++) {
-        int v = acc->vals[i];
-        if (v < 0) v = 0;
-        if (v > 127) v = 127;
-        l1_act[i] = (uint8_t)v;
-        int sq = (v * v) / 128;
-        if (sq > 127) sq = 127;
-        l1_act[NNUE_TIER2_L1_DIM + i] = (uint8_t)sq;
-    }
-#endif
-
-    alignas(64) uint8_t l2_act[NNUE_TIER2_L2_DIM];
-    for (int o = 0; o < NNUE_TIER2_L2_DIM; o++) {
-        int32_t sum = (int32_t)model->b2[o];
-        const int8_t *w_row = &model->w2[o * NNUE_TIER2_L1_ACT_DIM];
-#if defined(__AVX2__)
-        __m256i sum_v = _mm256_setzero_si256();
-        __m256i ones = _mm256_set1_epi16(1);
-        for (int i = 0; i < NNUE_TIER2_L1_ACT_DIM; i += 32) {
-            __m256i act_v = _mm256_load_si256((const __m256i*)&l1_act[i]);
-            __m256i w_v = _mm256_loadu_si256((const __m256i*)&w_row[i]);
-            __m256i prod = _mm256_maddubs_epi16(act_v, w_v);
-            __m256i prod32 = _mm256_madd_epi16(prod, ones);
-            sum_v = _mm256_add_epi32(sum_v, prod32);
-        }
-        __m128i lo = _mm256_castsi256_si128(sum_v);
-        __m128i hi = _mm256_extracti128_si256(sum_v, 1);
-        __m128i sum128 = _mm_add_epi32(lo, hi);
-        sum128 = _mm_hadd_epi32(sum128, sum128);
-        sum128 = _mm_hadd_epi32(sum128, sum128);
-        sum += _mm_cvtsi128_si32(sum128);
-#else
-        for (int i = 0; i < NNUE_TIER2_L1_ACT_DIM; i++) {
-            sum += (int32_t)w_row[i] * (int32_t)l1_act[i];
-        }
-#endif
-        int v = sum / 128;
-        l2_act[o] = (uint8_t)(v > 0 ? (v > 127 ? 127 : v) : 0);
-    }
-
-    alignas(64) uint8_t l3_act[NNUE_TIER2_L3_DIM];
-    for (int o = 0; o < NNUE_TIER2_L3_DIM; o++) {
-        int32_t sum = (int32_t)model->b3[o];
-        const int8_t *w_row = &model->w3[o * NNUE_TIER2_L2_DIM];
-#if defined(__AVX2__)
-        __m256i sum_v = _mm256_setzero_si256();
-        __m256i ones = _mm256_set1_epi16(1);
-        for (int i = 0; i < NNUE_TIER2_L2_DIM; i += 32) {
-            __m256i act_v = _mm256_load_si256((const __m256i*)&l2_act[i]);
-            __m256i w_v = _mm256_loadu_si256((const __m256i*)&w_row[i]);
-            __m256i prod = _mm256_maddubs_epi16(act_v, w_v);
-            __m256i prod32 = _mm256_madd_epi16(prod, ones);
-            sum_v = _mm256_add_epi32(sum_v, prod32);
-        }
-        __m128i lo = _mm256_castsi256_si128(sum_v);
-        __m128i hi = _mm256_extracti128_si256(sum_v, 1);
-        __m128i sum128 = _mm_add_epi32(lo, hi);
-        sum128 = _mm_hadd_epi32(sum128, sum128);
-        sum128 = _mm_hadd_epi32(sum128, sum128);
-        sum += _mm_cvtsi128_si32(sum128);
-#else
-        for (int i = 0; i < NNUE_TIER2_L2_DIM; i++) {
-            sum += (int32_t)w_row[i] * (int32_t)l2_act[i];
-        }
-#endif
-        int v = sum / 128;
-        l3_act[o] = (uint8_t)(v > 0 ? (v > 127 ? 127 : v) : 0);
-    }
-
-    int32_t out_spread = (int32_t)model->b_spread;
-    int32_t out_win = (int32_t)model->b_win;
-    for (int i = 0; i < NNUE_TIER2_L3_DIM; i++) {
-        out_spread += (int32_t)model->w_spread[i] * (int32_t)l3_act[i];
-        out_win += (int32_t)model->w_win[i] * (int32_t)l3_act[i];
-    }
-
-    float raw_spread = (float)out_spread / (512.0f * 128.0f);
-    res.net_spread = raw_spread * 50.0f;
-    float raw_win = (float)out_win / (512.0f * 128.0f);
-    res.win_probability = 1.0f / (1.0f + expf(-raw_win * 3.0f));
-    return res;
+    return nnue_tier2_forward_quantized_accumulator_dual_bucketed(model, acc, 50);
 }
 
 float nnue_tier2_forward_move_quantized_incremental(const NNUETier2QuantizedModel *model,
@@ -2953,5 +3239,14 @@ float nnue_tier2_forward_move_quantized_incremental(const NNUETier2QuantizedMode
     int n = nnue_tier2_extract_sparse_features(board, move, bag_count, score_diff, sparse);
     NNUETier2QuantizedAccumulator move_acc;
     nnue_tier2_quantized_accumulator_apply_sparse(model, base_acc, sparse, n, &move_acc);
-    return nnue_tier2_forward_quantized_accumulator(model, &move_acc);
+    return nnue_tier2_forward_quantized_accumulator_bucketed(model, &move_acc, bag_count);
+}
+
+float nnue_tier2_evaluate_move_quantized(const NNUETier2QuantizedModel *model,
+                                         const Board *board, const Move *move,
+                                         const Rack *rack, int bag_count, int score_diff) {
+    if (!model || !model->is_loaded) return 0.0f;
+    NNUETier2QuantizedAccumulator base_acc;
+    nnue_tier2_quantized_accumulator_build_base(model, board, rack, bag_count, score_diff, &base_acc);
+    return nnue_tier2_forward_move_quantized_incremental(model, &base_acc, board, move, bag_count, score_diff);
 }

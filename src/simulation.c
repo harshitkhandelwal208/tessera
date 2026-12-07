@@ -24,7 +24,7 @@ void simulation_cleanup(void) {
 }
 
 void engine_config_default(EngineConfig *config) {
-    config->max_deliberation_steps = 45;
+    config->max_deliberation_steps = 64;
     config->confidence_bar = 0.98f;
     config->use_palimpsest = true;
     config->use_endgame_solver = true;
@@ -182,7 +182,7 @@ Move lattice_search(const Board *board, const Dawg *dawg, const Rack *rack,
     CourtVerdict verdict = court_deliberate(lat, root_idx);
 
     /* --- LATTICE SETTLING DELIBERATION LOOP WITH ADAPTIVE BANDIT COUNTERPLAY --- */
-    int top_k = root->num_edges < 16 ? root->num_edges : 16;
+    int top_k = root->num_edges < 24 ? root->num_edges : 24;
     int max_steps = cfg.max_deliberation_steps;
 
     /* Base opponent expectation given board phase (points) */
@@ -215,9 +215,13 @@ Move lattice_search(const Board *board, const Dawg *dawg, const Rack *rack,
     }
 
     for (int step = 0; step < max_steps && (step < 10 || !verdict.should_adjourn); step++) {
-        /* Dynamically extend deliberation up to 15 steps if decision is closely contested */
-        if (step == max_steps - 1 && verdict.confidence < 0.70f && max_steps < 60) {
-            max_steps += 10;
+        /* Hard tournament time guard: cap deliberation at 1500 ms per move */
+        if (step >= 10 && (((double)(clock() - start_time) / CLOCKS_PER_SEC) * 1000.0) > 1500.0) {
+            break;
+        }
+        /* Dynamically extend deliberation if decision is closely contested */
+        if (step == max_steps - 1 && verdict.confidence < 0.70f && max_steps < 80) {
+            max_steps += 16;
         }
 
         /* Sample a concrete opponent rack conditionally from Bayesian posterior, plus remaining unseen bag */

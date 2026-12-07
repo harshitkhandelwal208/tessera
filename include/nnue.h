@@ -16,27 +16,32 @@
 #define NNUE_VERSION          4
 
 /*
- * Tier 2 Deep Master Net Architecture Constants & Layout (Stockfish Two-Tier Blueprint)
- * (100% L3 Cache Resident, ~8.4 MB INT8 / 16.8 MB INT16 / 33.5 MB FP32)
- * Input (16384) -> L1 Accumulator (512) -> Dual SCReLU (1024) -> L2 (128) -> L3 (64) -> Dual Heads
+ * Tier 2 Deep Master Net Architecture Constants & Layout (Stockfish Two-Tier Multi-Bucket Blueprint)
+ * (100% L3 Cache Resident: ~18.9 MB INT8, L1d-resident 2 KB int16_t accumulator)
+ * Input (16384 sparse binary) -> L1 Accumulator (1024) -> Dual CReLU+SCReLU (2048)
+ *   -> 8 Game-Phase Output Buckets x [L2 (128) -> L3 (64) -> Dual Heads (Spread + WinProb)]
  */
-#define NNUE_TIER2_INPUT_DIM  16384
-#define NNUE_TIER2_L1_DIM     512
-#define NNUE_TIER2_L1_ACT_DIM 1024
-#define NNUE_TIER2_L2_DIM     128
-#define NNUE_TIER2_L3_DIM     64
+#define NNUE_TIER2_INPUT_DIM     16384
+#define NNUE_TIER2_L1_DIM        1024
+#define NNUE_TIER2_L1_ACT_DIM    2048
+#define NNUE_TIER2_NUM_BUCKETS   8
+#define NNUE_TIER2_L2_DIM        128
+#define NNUE_TIER2_L3_DIM        64
+#define NNUE_TIER2_MAGIC         0x4E4E5432 /* 'NNT2' FP32 */
+#define NNUE_TIER2_Q_MAGIC       0x4E4E5132 /* 'NNQ2' Quantized INT8/INT16 */
+#define NNUE_TIER2_VERSION       2
 
 typedef struct {
     alignas(64) float w1[NNUE_TIER2_L1_DIM * NNUE_TIER2_INPUT_DIM];
     alignas(64) float b1[NNUE_TIER2_L1_DIM];
-    alignas(64) float w2[NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM];
-    alignas(64) float b2[NNUE_TIER2_L2_DIM];
-    alignas(64) float w3[NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM];
-    alignas(64) float b3[NNUE_TIER2_L3_DIM];
-    alignas(64) float w_spread[NNUE_TIER2_L3_DIM];
-    float b_spread;
-    alignas(64) float w_win[NNUE_TIER2_L3_DIM];
-    float b_win;
+    alignas(64) float w2[NNUE_TIER2_NUM_BUCKETS][NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM];
+    alignas(64) float b2[NNUE_TIER2_NUM_BUCKETS][NNUE_TIER2_L2_DIM];
+    alignas(64) float w3[NNUE_TIER2_NUM_BUCKETS][NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM];
+    alignas(64) float b3[NNUE_TIER2_NUM_BUCKETS][NNUE_TIER2_L3_DIM];
+    alignas(64) float w_spread[NNUE_TIER2_NUM_BUCKETS][NNUE_TIER2_L3_DIM];
+    float b_spread[NNUE_TIER2_NUM_BUCKETS];
+    alignas(64) float w_win[NNUE_TIER2_NUM_BUCKETS][NNUE_TIER2_L3_DIM];
+    float b_win[NNUE_TIER2_NUM_BUCKETS];
     bool is_loaded;
 } NNUETier2Model;
 
@@ -46,19 +51,20 @@ typedef struct {
 
 /*
  * Tier 2 Master Net Quantized Model & Accumulator
- * (16384 -> 512 -> SCReLU(1024) -> 128 -> 64 -> Dual Heads, ~8.5 MB, 100% L3 Cache Resident)
+ * Exact QAT-aligned fixed-point scaling: QA=127 (L1), QW=64 (L2/L3), QH=512 (Heads).
+ * Total size ~18.9 MB (100% CPU L3 cache resident).
  */
 typedef struct {
-    alignas(64) int8_t  w1_by_feature[NNUE_TIER2_INPUT_DIM][NNUE_TIER2_L1_DIM]; /* 8.38 MB */
-    alignas(64) int16_t b1[NNUE_TIER2_L1_DIM];                                  /* 1024 B */
-    alignas(64) int8_t  w2[NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM];         /* 128 KB */
-    alignas(64) int16_t b2[NNUE_TIER2_L2_DIM];                                  /* 256 B */
-    alignas(64) int8_t  w3[NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM];             /* 8 KB */
-    alignas(64) int16_t b3[NNUE_TIER2_L3_DIM];                                  /* 128 B */
-    alignas(64) int16_t w_spread[NNUE_TIER2_L3_DIM];                            /* 128 B */
-    int16_t b_spread;
-    alignas(64) int16_t w_win[NNUE_TIER2_L3_DIM];                               /* 128 B */
-    int16_t b_win;
+    alignas(64) int8_t  w1_by_feature[NNUE_TIER2_INPUT_DIM][NNUE_TIER2_L1_DIM]; /* 16.77 MB */
+    alignas(64) int16_t b1[NNUE_TIER2_L1_DIM];                                  /* 2048 B */
+    alignas(64) int8_t  w2[NNUE_TIER2_NUM_BUCKETS][NNUE_TIER2_L2_DIM * NNUE_TIER2_L1_ACT_DIM]; /* 2.10 MB */
+    alignas(64) int32_t b2[NNUE_TIER2_NUM_BUCKETS][NNUE_TIER2_L2_DIM];          /* 4 KB (scaled by 127*64) */
+    alignas(64) int8_t  w3[NNUE_TIER2_NUM_BUCKETS][NNUE_TIER2_L3_DIM * NNUE_TIER2_L2_DIM];     /* 64 KB */
+    alignas(64) int32_t b3[NNUE_TIER2_NUM_BUCKETS][NNUE_TIER2_L3_DIM];          /* 2 KB (scaled by 127*64) */
+    alignas(64) int16_t w_spread[NNUE_TIER2_NUM_BUCKETS][NNUE_TIER2_L3_DIM];    /* 1 KB (scaled by 512) */
+    int32_t b_spread[NNUE_TIER2_NUM_BUCKETS];                                   /* scaled by 127*512 */
+    alignas(64) int16_t w_win[NNUE_TIER2_NUM_BUCKETS][NNUE_TIER2_L3_DIM];       /* 1 KB (scaled by 512) */
+    int32_t b_win[NNUE_TIER2_NUM_BUCKETS];                                      /* scaled by 127*512 */
     float scale1;
     float scale2;
     float scale3;
@@ -66,7 +72,7 @@ typedef struct {
 } NNUETier2QuantizedModel;
 
 typedef struct {
-    alignas(64) int16_t vals[NNUE_TIER2_L1_DIM]; /* 1,024 bytes = 16 CPU cachelines (100% L1d cache resident) */
+    alignas(64) int16_t vals[NNUE_TIER2_L1_DIM]; /* 2,048 bytes = 32 CPU cachelines (100% L1d cache resident) */
 } NNUETier2QuantizedAccumulator;
 
 extern NNUETier2Model g_nnue_tier2;
@@ -96,18 +102,19 @@ typedef struct {
     alignas(64) float w1_by_feature[NNUE_INPUT_DIM][NNUE_L1_DIM];
 } NNUEModel;
 
-/* Quantized INT8 / INT16 representation for ultra-high throughput (>10M evals/sec) */
+/* Quantized INT8 / INT16 representation for ultra-high throughput (>10M evals/sec)
+ * Exact QAT-aligned fixed-point scaling matching Tier 2: QA=127 (L1), QW=64 (L2/L3), QH=512 (Heads). */
 typedef struct {
     alignas(64) int8_t  w1[NNUE_L1_DIM * NNUE_INPUT_DIM];
     alignas(64) int16_t b1[NNUE_L1_DIM];
     alignas(64) int8_t  w2[NNUE_L2_DIM * NNUE_L1_ACT_DIM];
-    alignas(64) int16_t b2[NNUE_L2_DIM];
+    alignas(64) int32_t b2[NNUE_L2_DIM];
     alignas(64) int8_t  w3[NNUE_L3_DIM * NNUE_L2_DIM];
-    alignas(64) int16_t b3[NNUE_L3_DIM];
+    alignas(64) int32_t b3[NNUE_L3_DIM];
     alignas(64) int16_t w_spread[NNUE_L3_DIM];
-    int16_t b_spread;
+    int32_t b_spread;
     alignas(64) int16_t w_win[NNUE_L3_DIM];
-    int16_t b_win;
+    int32_t b_win;
     float scale1;
     float scale2;
     float scale3;
@@ -239,11 +246,17 @@ float nnue_forward_move_quantized_incremental(const NNUEQuantizedModel *model,
 
 /*
  * Tier 2 Master Net Evaluation & Accumulator Pipeline
- * (16,384 -> 512 -> SCReLU(1024) -> 128 -> 64 -> Dual Heads, ~8.5 MB INT8, 100% L3 Cache Resident)
+ * (16,384 -> 1024 -> SCReLU(2048) -> 8x[128 -> 64 -> Dual Heads], ~18.9 MB INT8, 100% L3 Cache Resident)
  */
 void nnue_tier2_init_random(NNUETier2Model *model);
 void nnue_tier2_quantize(const NNUETier2Model *src, NNUETier2QuantizedModel *dst);
+bool nnue_tier2_save(const NNUETier2Model *model, const char *filepath);
+bool nnue_tier2_load(NNUETier2Model *model, const char *filepath);
+bool nnue_tier2_save_quantized(const NNUETier2QuantizedModel *model, const char *filepath);
+bool nnue_tier2_load_quantized(NNUETier2QuantizedModel *model, const char *filepath);
+int nnue_tier2_extract_base_sparse_features(const Board *board, const Rack *rack, int bag_count, int score_diff, uint16_t *out_indices, int max_out);
 int nnue_tier2_extract_sparse_features(const Board *board, const Move *move, int bag_count, int score_diff, SparseFeature *sparse);
+int nnue_tier2_extract_all_sparse_indices(const Board *board, const Move *move, const Rack *rack, int bag_count, int score_diff, uint16_t *out_indices, int max_out);
 void nnue_tier2_quantized_accumulator_build_base(const NNUETier2QuantizedModel *model, const Board *board,
                                                  const Rack *rack, int bag_count, int score_diff,
                                                  NNUETier2QuantizedAccumulator *base_acc);
@@ -253,11 +266,20 @@ void nnue_tier2_quantized_accumulator_apply_sparse(const NNUETier2QuantizedModel
                                                    NNUETier2QuantizedAccumulator *out_acc);
 float nnue_tier2_forward_quantized_accumulator(const NNUETier2QuantizedModel *model,
                                                const NNUETier2QuantizedAccumulator *acc);
+float nnue_tier2_forward_quantized_accumulator_bucketed(const NNUETier2QuantizedModel *model,
+                                                        const NNUETier2QuantizedAccumulator *acc,
+                                                        int bag_count);
 NNUEResult nnue_tier2_forward_quantized_accumulator_dual(const NNUETier2QuantizedModel *model,
                                                          const NNUETier2QuantizedAccumulator *acc);
+NNUEResult nnue_tier2_forward_quantized_accumulator_dual_bucketed(const NNUETier2QuantizedModel *model,
+                                                                  const NNUETier2QuantizedAccumulator *acc,
+                                                                  int bag_count);
 float nnue_tier2_forward_move_quantized_incremental(const NNUETier2QuantizedModel *model,
                                                     const NNUETier2QuantizedAccumulator *base_acc,
                                                     const Board *board, const Move *move,
                                                     int bag_count, int score_diff);
+float nnue_tier2_evaluate_move_quantized(const NNUETier2QuantizedModel *model,
+                                         const Board *board, const Move *move,
+                                         const Rack *rack, int bag_count, int score_diff);
 
 #endif /* NNUE_H */

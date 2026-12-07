@@ -772,6 +772,37 @@ float eval_move_static_quantized_incremental(const Board *board, const Move *mov
     return acc.net_equity;
 }
 
+float eval_move_static_tier2_incremental(const Board *board, const Move *move,
+                                         const NNUETier2QuantizedAccumulator *t2_base_acc,
+                                         const NNUEQuantizedAccumulator *t1_base_acc,
+                                         int bag_count, int score_diff) {
+    if (!move || move->type != MOVE_PLAY) return 0.0f;
+
+    PhaseBucket phase = eval_classify_phase(bag_count);
+    OpennessBucket openness = eval_classify_openness(board);
+    float board_risk = eval_board_risk_with_score(board, move, openness, score_diff);
+    float rack_leave = eval_rack_leave_bucketed_with_score(move->leave, phase, score_diff);
+    float heuristic_future = board_risk + rack_leave;
+
+    if (g_nnue_tier2_quantized.is_loaded && t2_base_acc) {
+        float tier2_pred = nnue_tier2_forward_move_quantized_incremental(
+            &g_nnue_tier2_quantized, t2_base_acc, board, move, bag_count, score_diff);
+        if (g_nnue_quantized.is_loaded && t1_base_acc) {
+            float tier1_pred = nnue_forward_move_quantized_incremental(
+                &g_nnue_quantized, t1_base_acc, board, move, bag_count, score_diff);
+            float blended_future = (0.25f * heuristic_future) + (0.20f * tier1_pred) + (0.55f * tier2_pred);
+            return (float)move->score + blended_future;
+        }
+        float blended_future = (0.30f * heuristic_future) + (0.70f * tier2_pred);
+        return (float)move->score + blended_future;
+    }
+
+    if (g_nnue_quantized.is_loaded && t1_base_acc) {
+        return eval_move_static_quantized_incremental(board, move, t1_base_acc, bag_count, score_diff);
+    }
+    return eval_move_static_with_score(board, move, bag_count, score_diff);
+}
+
 float eval_move_static_with_score(const Board *board, const Move *move, int bag_count, int score_diff) {
     DualAccumulator acc = eval_move_accumulate_with_score(board, move, bag_count, score_diff);
     return acc.net_equity;

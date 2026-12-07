@@ -49,9 +49,12 @@ int main(int argc, char *argv[]) {
     Dawg *dawg = get_or_load_dawg();
 
     if (nnue_load(&g_nnue, "data/nnue.bin")) {
-        fprintf(stderr, "[INFO] Supercharged Deep NNUE Evaluator loaded successfully (1024->256->64->Dual-Head, 1.1 MB)\n");
+        fprintf(stderr, "[INFO] Tier 1 NNUE Evaluator loaded successfully (1024->256->SCReLU->64->32->Dual-Head)\n");
     } else {
         fprintf(stderr, "[INFO] NNUE model data/nnue.bin not found. Using hand-tuned Grandmaster Evaluator.\n");
+    }
+    if (nnue_tier2_load_quantized(&g_nnue_tier2_quantized, "data/nnue_tier2.bin")) {
+        fprintf(stderr, "[INFO] Tier 2 Deep Master Net loaded successfully (16384->1024->8xBuckets, ~18.9 MB INT8)\n");
     }
 
     if (argc >= 2 && (strcmp(argv[1], "server") == 0 || strcmp(argv[1], "protocol") == 0)) {
