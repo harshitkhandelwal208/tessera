@@ -15,11 +15,11 @@ TARGET = tessera
 TEST_SRCS = $(wildcard tests/*.c)
 TEST_BINS = $(TEST_SRCS:.c=)
 
-.PHONY: all clean test bench match-bench dataset train zig zig-test zig-bench zig-cross lib tools
+.PHONY: all clean test test-gpu bench match-bench dataset train zig zig-test zig-bench zig-cross lib tools
 
 all: $(TARGET) lib
 
-tools: tools/match_benchmark tools/generate_dataset tools/train_nnue
+tools: tools/match_benchmark tools/generate_dataset tools/train_nnue tools/generate_mi300x_data
 
 lib: libtessera.so
 
@@ -45,6 +45,13 @@ test: $(TARGET) $(TEST_BINS)
 	@./tests/test_quackle_bridge
 	@echo "All tests passed successfully!"
 
+test-gpu: libtessera.so
+	@if [ -x /opt/venv/bin/python3 ]; then \
+		/opt/venv/bin/python3 train_gpu/test_pipeline.py; \
+	else \
+		python3 train_gpu/test_pipeline.py; \
+	fi
+
 tests/%: tests/%.c $(OBJS)
 	$(CC) $(CFLAGS) $< $(OBJS) -o $@ $(LDFLAGS)
 
@@ -58,6 +65,9 @@ tools/match_benchmark: tools/match_benchmark.c $(OBJS)
 	$(CC) $(CFLAGS) $< $(OBJS) -o $@ $(LDFLAGS)
 
 tools/generate_dataset: tools/generate_dataset.c $(OBJS)
+	$(CC) $(OMP_CFLAGS) $< $(OBJS) -o $@ $(OMP_LDFLAGS)
+
+tools/generate_mi300x_data: tools/generate_mi300x_data.c $(OBJS)
 	$(CC) $(OMP_CFLAGS) $< $(OBJS) -o $@ $(OMP_LDFLAGS)
 
 tools/train_nnue: tools/train_nnue.c src/nnue.o
@@ -85,4 +95,4 @@ tools/quackle_benchmark: tools/quackle_benchmark.cpp $(OBJS)
 	$(CXX) $(CXXFLAGS) $< $(OBJS) $(QUACKLE_LIB) -o $@
 
 clean:
-	rm -rf src/*.o tests/*.o tools/match_benchmark tools/generate_dataset tools/train_nnue tools/quackle_benchmark $(TARGET) libtessera.so tests/test_dict tests/test_movegen tests/test_eval tests/test_incremental_nnue tests/test_lattice_proof tests/test_endgame .zig-cache zig-out dist
+	rm -rf src/*.o tests/*.o tools/match_benchmark tools/generate_dataset tools/train_nnue tools/generate_mi300x_data tools/quackle_benchmark $(TARGET) libtessera.so tests/test_dict tests/test_movegen tests/test_eval tests/test_incremental_nnue tests/test_lattice_proof tests/test_endgame tests/test_quackle_bridge .zig-cache zig-out dist
