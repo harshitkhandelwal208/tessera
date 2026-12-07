@@ -82,6 +82,10 @@ float eval_move_static_incremental(const Board *board, const Move *move,
 float eval_move_static_quantized_incremental(const Board *board, const Move *move,
                                             const NNUEQuantizedAccumulator *base_acc,
                                             int bag_count, int score_diff);
+float eval_move_static_tier2_incremental(const Board *board, const Move *move,
+                                         const NNUETier2QuantizedAccumulator *t2_base_acc,
+                                         const NNUEQuantizedAccumulator *t1_base_acc,
+                                         int bag_count, int score_diff);
 float eval_move_static_bucketed(const Board *board, const Move *move, int bag_count);
 float eval_move_static(const Board *board, const Move *move);
 

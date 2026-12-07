@@ -4,6 +4,7 @@
 #include "eval.h"
 #include "nnue.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <assert.h>
 #include <math.h>
 #include <time.h>
@@ -167,7 +168,7 @@ int main(void) {
     int32_t t2_sink = 0;
     for (int it = 0; it < t2_acc_iters; it++) {
         nnue_tier2_quantized_accumulator_apply_sparse(&g_nnue_tier2_quantized, &t2_base_acc, t2_sparse, t2_n, &t2_bench_acc);
-        t2_sink += t2_bench_acc.vals[it & 511];
+        t2_sink += t2_bench_acc.vals[it & (NNUE_TIER2_L1_DIM - 1)];
     }
     clock_t t_t2_acc_end = clock();
     double t2_acc_ms = ((double)(t_t2_acc_end - t_t2_acc_start) / CLOCKS_PER_SEC) * 1000.0;
@@ -185,11 +186,33 @@ int main(void) {
     double t2_raw_ms = ((double)(t_t2_raw_end - t_t2_raw_start) / CLOCKS_PER_SEC) * 1000.0;
     double t2_raw_eps = (double)t2_raw_iters / (t2_raw_ms / 1000.0);
 
-    printf("[BENCHMARK] Tier 2 Deep Master Net (16,384 -> 512 -> SCReLU -> 128 -> 64 -> Dual Heads, ~8.5 MB):\n");
+    printf("[BENCHMARK] Tier 2 Deep Master Net (16,384 -> 1024 -> SCReLU(2048) -> 8x[128 -> 64 -> Dual], ~18.9 MB):\n");
     printf("  Tier 2 Sparse Accumulator Update:      %.2f ms (%.0f updates/sec, sink=%d)\n",
            t2_acc_ms, t2_acc_eps, (int)t2_sink);
     printf("  Tier 2 Incremental Pipeline:           %.2f ms (%.0f evals/sec, sum=%.1f)\n",
            t2_raw_ms, t2_raw_eps, t2_raw_sum);
+
+    /* 6. Verify Tier 2 NNQ2 binary save/load round-trip & sparse index bounds */
+    uint16_t all_t2_idx[256];
+    int all_t2_n = nnue_tier2_extract_all_sparse_indices(&board, &moves.moves[0], &rack, 86, 0, all_t2_idx, 256);
+    assert(all_t2_n > 0 && all_t2_n <= 256);
+    for (int i = 0; i < all_t2_n; i++) {
+        assert(all_t2_idx[i] < NNUE_TIER2_INPUT_DIM);
+    }
+    assert(nnue_tier2_save_quantized(&g_nnue_tier2_quantized, "/tmp/test_tier2_nnq2.bin"));
+    size_t t2_sz = ((sizeof(NNUETier2QuantizedModel) + 63) / 64) * 64;
+    NNUETier2QuantizedModel *loaded_t2 = (NNUETier2QuantizedModel*)aligned_alloc(64, t2_sz);
+    assert(loaded_t2 != NULL);
+    memset(loaded_t2, 0, sizeof(NNUETier2QuantizedModel));
+    assert(nnue_tier2_load_quantized(loaded_t2, "/tmp/test_tier2_nnq2.bin"));
+    for (int bag_b = 0; bag_b <= 90; bag_b += 15) {
+        NNUEResult r1 = nnue_tier2_forward_quantized_accumulator_dual_bucketed(&g_nnue_tier2_quantized, &t2_base_acc, bag_b);
+        NNUEResult r2 = nnue_tier2_forward_quantized_accumulator_dual_bucketed(loaded_t2, &t2_base_acc, bag_b);
+        assert(fabsf(r1.net_spread - r2.net_spread) < 1e-6f);
+        assert(fabsf(r1.win_probability - r2.win_probability) < 1e-6f);
+    }
+    free(loaded_t2);
+    remove("/tmp/test_tier2_nnq2.bin");
 
     move_list_destroy(&moves);
     dawg_free(dawg);

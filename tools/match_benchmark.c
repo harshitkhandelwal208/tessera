@@ -186,9 +186,14 @@ int main(int argc, char **argv) {
     }
 
     if (nnue_load(&g_nnue, "data/nnue.bin")) {
-        printf("[INFO] Supercharged Deep NNUE Evaluator loaded successfully (1024->256->SCReLU(512)->64->32->Dual-Head, Version 4, 1.1 MB)\n\n");
+        printf("[INFO] Tier 1 NNUE Evaluator loaded successfully (1024->256->SCReLU(512)->64->32->Dual-Head, Version 4)\n");
     } else {
-        printf("[INFO] NNUE model data/nnue.bin not found. Using hand-tuned Evaluator.\n\n");
+        printf("[INFO] NNUE model data/nnue.bin not found. Using hand-tuned Evaluator.\n");
+    }
+    if (nnue_tier2_load_quantized(&g_nnue_tier2_quantized, "data/nnue_tier2.bin")) {
+        printf("[INFO] Tier 2 Deep Master Net loaded successfully (16384->1024->8xBuckets, ~18.9 MB INT8)\n\n");
+    } else {
+        printf("\n");
     }
 
     srand(1337);

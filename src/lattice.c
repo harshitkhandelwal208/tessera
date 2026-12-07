@@ -257,6 +257,21 @@ void lattice_expand_node(Lattice *lat, uint32_t node_idx, const Dawg *dawg,
     }
     eval_sort_moves(&all_moves);
 
+    /* Tier 2 Deep Master Net Re-Ranking over top 128 candidates (~0.25 ms total) */
+    if (g_nnue_tier2_quantized.is_loaded && all_moves.count > 0) {
+        NNUETier2QuantizedAccumulator t2_base_acc;
+        nnue_tier2_quantized_accumulator_build_base(&g_nnue_tier2_quantized, &node->board, rack, bag_count, lat->score_diff, &t2_base_acc);
+        int rerank_limit = all_moves.count < 128 ? all_moves.count : 128;
+        for (int i = 0; i < rerank_limit; i++) {
+            if (bag_count == 0 && all_moves.moves[i].num_placed == rack->count) continue;
+            float t2_eq = eval_move_static_tier2_incremental(
+                &node->board, &all_moves.moves[i], &t2_base_acc,
+                has_q_acc ? &q_base_acc : NULL, bag_count, lat->score_diff);
+            all_moves.moves[i].leave_equity = t2_eq + palimpsest_bias;
+        }
+        eval_sort_moves(&all_moves);
+    }
+
     size_t num_candidates = (size_t)all_moves.count;
     if (num_candidates > MAX_LATTICE_EDGES) {
         num_candidates = MAX_LATTICE_EDGES;
