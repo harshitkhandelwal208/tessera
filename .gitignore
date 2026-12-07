@@ -19,6 +19,7 @@ tools/generate_dataset
 tools/train_nnue
 tools/quackle_benchmark
 tools/test_bingo_hunter
+tools/generate_mi300x_data
 
 # Python & caches
 __pycache__/
@@ -30,9 +31,14 @@ data/test_data*.bin
 data/nnue_backup.bin
 data/nnue_pre*.bin
 data/fresh_samples.bin
+data/replay/
 data/*.log
 data/7bot_*.txt
 data/*_tournament.txt
+checkpoints/
+logs/
+*.bak
+*.pt
 
 # Release archives
 *.tar.gz
@@ -42,3 +48,4 @@ data/*_tournament.txt
 .zig-cache/
 zig-out/
 dist/
+
